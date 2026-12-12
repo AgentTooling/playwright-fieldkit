@@ -9,7 +9,7 @@ charter, triage a flaky test, or understand a live website, activate the
 automatic skill activation is unavailable or missed, read and follow
 the discovered `pw-playwright-fieldkit` skill's `SKILL.md` directly. If the
 skill is unavailable, the toolkit is an optional user-global install—offer to
-install it from https://github.com/jpbaking/playwright-fieldkit and proceed
+install it from https://github.com/AgentTooling/playwright-fieldkit and proceed
 only if the user agrees.
 
 Apply the matching workflow immediately; do not merely tell the user which

@@ -21,7 +21,7 @@ with existing global instruction files instead of colliding with them:
 ```
 Install Playwright FieldKit. Using git with my existing credentials (do not
 download raw files or archives), clone
-https://github.com/jpbaking/playwright-fieldkit at tag v4.0.1 with --depth 1
+https://github.com/AgentTooling/playwright-fieldkit at tag v4.0.1 with --depth 1
 into a new temporary directory outside any project. Then read AGENT-INSTALL.md
 from that clone and follow it exactly. Merge with—never blindly overwrite—any
 existing global instruction files, ask me which harnesses to install for, and

@@ -16,7 +16,7 @@ The user-global skill root `~/.agents/skills/pw-playwright-fieldkit/` is the
 selected, and every other copy runs its script commands from there, so
 `node_modules` and the Playwright browsers exist in exactly one place.
 
-Source remote: `https://github.com/jpbaking/playwright-fieldkit`. If the user
+Source remote: `https://github.com/AgentTooling/playwright-fieldkit`. If the user
 named a fork, mirror, enterprise host, SSH remote, or tag, substitute it
 everywhere below.
 

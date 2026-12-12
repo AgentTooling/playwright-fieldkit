@@ -1,7 +1,7 @@
 # Playwright FieldKit repository instructions
 
 Follow the
-[Portable Agent Authoring](https://github.com/jpbaking/portable-agent-authoring)
+[Portable Agent Authoring](https://github.com/AgentTooling/portable-agent-authoring)
 guides — especially *Agent toolkit repositories* — for every skill or harness
 change.
 
