@@ -36,9 +36,9 @@
     "help": "node crawl.mjs --help"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
-    "playwright": ">=1.49.0"
+    "playwright": "1.66.1"
   }
 }

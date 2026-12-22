@@ -39,7 +39,7 @@ The agent needs permission to:
 - create test/report files in the project;
 - inspect existing Python or Node test conventions before generating tests.
 
-Node.js 18+ and the Playwright browser engine are installed once:
+Node.js 20+ and the Playwright browser engine are installed once:
 
 ```bash
 cd ~/.agents/skills/pw-playwright-fieldkit/scripts

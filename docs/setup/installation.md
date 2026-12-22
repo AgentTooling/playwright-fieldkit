@@ -5,7 +5,7 @@ For the agent-guided workflow selection, return to the
 
 ## Requirements
 
-- **Node.js 18 or newer** (`node --version`).
+- **Node.js 20 or newer** (`node --version`).
 - Disk space for a browser engine (~150–300 MB per engine).
 - Network access to reach the site you're exploring.
 
@@ -139,7 +139,7 @@ is added to the toolkit's runtime dependencies.
 ## Docker
 
 ```dockerfile
-FROM mcr.microsoft.com/playwright:v1.61.1-jammy
+FROM mcr.microsoft.com/playwright:v1.66.1-jammy
 WORKDIR /work
 COPY ~/.agents/skills/pw-playwright-fieldkit/scripts/package.json ~/.agents/skills/pw-playwright-fieldkit/scripts/package-lock.json ~/.agents/skills/pw-playwright-fieldkit/scripts/
 RUN cd ~/.agents/skills/pw-playwright-fieldkit/scripts && npm ci
@@ -154,9 +154,8 @@ docker run --rm -v "$PWD/report:/work/report" pw-playwright-fieldkit https://exa
 ```
 
 Match the base-image tag to the exact `playwright` version pinned in
-`~/.agents/skills/pw-playwright-fieldkit/scripts/package-lock.json`. The package manifest accepts a range, so copying only
-`package.json` and running an unlocked install can select a version whose browser
-binary does not match the image.
+`~/.agents/skills/pw-playwright-fieldkit/scripts/package.json`; a different
+version expects a browser binary that the image does not contain.
 
 ## Offline / air-gapped notes
 

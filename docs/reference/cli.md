@@ -62,7 +62,7 @@ The reporting commands write Markdown plus JSON. `crawl.mjs` and
 
 ## Installation
 
-You need **Node.js 18+**. Then, once:
+You need **Node.js 20+**. Then, once:
 
 ```bash
 cd ~/.agents/skills/pw-playwright-fieldkit/scripts
