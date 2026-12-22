@@ -62,7 +62,7 @@ Skills in this release: `pw-playwright-fieldkit`.
 
 Write nothing in this step.
 
-1. Check that Node.js 18+ is available (`node --version`); the scripts need it
+1. Check that Node.js 20+ is available (`node --version`); the scripts need it
    at run time. Report if it is missing; the install can proceed, but the
    scripts will not run.
 2. Ask the user which harnesses to install for: Antigravity CLI (`agy`),

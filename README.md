@@ -189,7 +189,7 @@ pw-playwright-fieldkit/
 
 ## Requirements
 
-- **Node.js 18+**
+- **Node.js 20+**
 - **Playwright** (`npm install && npx playwright install chromium` in
   `~/.agents/skills/pw-playwright-fieldkit/scripts/`)
 - A coding agent that can run shell commands and read files. **No
