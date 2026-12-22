@@ -21,7 +21,7 @@ with existing global instruction files instead of colliding with them:
 ```
 Install Playwright FieldKit. Using git with my existing credentials (do not
 download raw files or archives), clone
-https://github.com/AgentTooling/playwright-fieldkit at tag v4.0.2 with --depth 1
+https://github.com/AgentTooling/playwright-fieldkit at tag v5.0.0 with --depth 1
 and git's terminal prompt disabled (GIT_TERMINAL_PROMPT=0) into a new temporary
 directory outside any project; a "not a commit" warning about the tag is normal.
 If the clone fails for lack of credentials, stop and tell me how to sign in.
@@ -30,9 +30,9 @@ existing global instruction files, ask me which harnesses to install for, and
 report every file you created or changed.
 ```
 
-This prompt pins release `v4.0.2` (cloned with `--branch v4.0.2`). To install
+This prompt pins release `v5.0.0` (cloned with `--branch v5.0.0`). To install
 another release, change the tag; to track the default branch, drop
-`at tag v4.0.2`. On a fork, mirror, or enterprise host, substitute the remote
+`at tag v5.0.0`. On a fork, mirror, or enterprise host, substitute the remote
 you clone from.
 
 **What the prompt does:** your agent clones this repository with your own git
@@ -114,7 +114,7 @@ jobs:
         with: { node-version: 26 }
       - name: Install Playwright FieldKit
         run: |
-          git clone --depth 1 --branch v4.0.2 https://github.com/AgentTooling/playwright-fieldkit "$RUNNER_TEMP/fieldkit"
+          git clone --depth 1 --branch v5.0.0 https://github.com/AgentTooling/playwright-fieldkit "$RUNNER_TEMP/fieldkit"
           mkdir -p ~/.agents/skills
           cp -R "$RUNNER_TEMP/fieldkit/.agents/skills/pw-playwright-fieldkit" ~/.agents/skills/
           cd ~/.agents/skills/pw-playwright-fieldkit/scripts
