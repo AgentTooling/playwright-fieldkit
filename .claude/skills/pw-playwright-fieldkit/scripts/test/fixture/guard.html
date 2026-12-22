@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Guard fixture</title><link rel="preconnect" href="{{OUTSIDE}}"></head>
+  <body>
+    <main>
+      <h1>Guard fixture</h1>
+      <button data-test="save">Save</button>
+      <button id="icon"><img alt="Close" width="16" height="16"></button>
+      <button id="titled" title="Menu" style="width: 20px; height: 20px"></button>
+      <a id="leave" href="/leave-scope">Leaves the allowlist</a>
+      <a href="/head-forbidden">Rejects HEAD only</a>
+      <a href="/logout">Log out</a>
+    </main>
+    <script>fetch("/api/slow");</script>
+  </body>
+</html>

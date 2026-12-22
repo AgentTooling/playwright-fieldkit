@@ -94,8 +94,10 @@ Installation is agent-guided only — there are no install scripts. Paste this i
 Install Playwright FieldKit. Using git with my existing credentials (do not
 download raw files or archives), clone
 https://github.com/AgentTooling/playwright-fieldkit at tag v4.0.2 with --depth 1
-into a new temporary directory outside any project. Then read AGENT-INSTALL.md
-from that clone and follow it exactly. Merge with—never blindly overwrite—any
+and git's terminal prompt disabled (GIT_TERMINAL_PROMPT=0) into a new temporary
+directory outside any project; a "not a commit" warning about the tag is normal.
+If the clone fails for lack of credentials, stop and tell me how to sign in.
+Then read AGENT-INSTALL.md from that clone and follow it exactly. Merge with—never blindly overwrite—any
 existing global instruction files, ask me which harnesses to install for, and
 report every file you created or changed.
 ```
@@ -206,11 +208,12 @@ Run the bundled localhost regression suite with `cd ~/.agents/skills/pw-playwrig
 2. **Markdown for the model, JSON for the record.** Each reporting command emits a
    short report a model can read in one pass, plus JSON for captured detail.
 3. **Passive by default.** Normal crawling navigates and reads, dialogs are
-   auto-dismissed, and obvious secrets in URL parameters and bearer tokens are
-   redacted. Opt-in `--spa` discovery clicks navigation-like elements, so use it
+   auto-dismissed, and token-like URL parameters, bearer tokens, and email
+   addresses are redacted from reports. Opt-in `--spa` discovery clicks navigation-like elements, so use it
    only where those interactions are safe.
 4. **Authorization can be enforced.** An optional allowlist blocks unapproved
-   navigation in code; explicit overrides are recorded in output metadata.
+   navigation in code, including server redirects; explicit overrides are
+   recorded in output metadata.
 5. **From exploration to regression.** The same journey you explore with becomes
    the test that protects it.
 

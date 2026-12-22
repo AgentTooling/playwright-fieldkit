@@ -53,6 +53,7 @@ function main() {
   let files;
   try { files = testFiles(args._.slice(1)); }
   catch (error) { log.err(error.message); process.exit(1); }
+  if (!files.length) log.warn("No Python or JavaScript/TypeScript test files were found; every route will be reported as uncovered.");
   const sources = new Map(files.map((file) => [file, readFileSync(file, "utf8")]));
   const evidence = new Map();
   const add = (route, file) => {
@@ -60,9 +61,16 @@ function main() {
     if (!evidence.has(route)) evidence.set(route, new Set());
     evidence.get(route).add(file);
   };
-  const navigation = /(?:goto|wait_for_url|waitForURL|to_have_url|toHaveURL)\s*\(\s*(?:re\.compile\()?\s*["'`]([^"'`]+)["'`]/g;
+  const call = String.raw`(?:goto|wait_for_url|waitForURL|to_have_url|toHaveURL)\s*\(\s*`;
+  const navigation = new RegExp(`${call}(?:re\\.compile\\(\\s*(?:re\\.escape\\(\\s*)?)?[rf]?["'\`]([^"'\`]+)["'\`]`, "g");
+  // JavaScript regex literals such as waitForURL(/\/orders/), as flow.mjs emits.
+  const navigationRegex = new RegExp(`${call}/((?:\\\\.|[^/\\n\\\\])+)/`, "g");
   for (const [file, source] of sources) {
     for (const match of source.matchAll(navigation)) add(routeValue(match[1], crawl.startUrl), file);
+    for (const match of source.matchAll(navigationRegex)) {
+      const literal = match[1].replace(/\\([/.?+*()[\]{}|^$\\-])/g, "$1");
+      if (literal.startsWith("/")) add(routeValue(literal, crawl.startUrl), file);
+    }
   }
 
   // Requirement traceability: a permanent test counts as evidence for a
@@ -70,7 +78,12 @@ function main() {
   // linked case ID. Heuristic by design — verify candidates before acting.
   let requirementTraceability = null;
   if (testCases) {
-    const mentions = (id) => (id ? files.filter((file) => sources.get(file).includes(id)) : []);
+    // Whole-ID match: TC-1 must not be credited by a mention of TC-10.
+    const mentions = (id) => {
+      if (!id) return [];
+      const pattern = new RegExp(`(?<![A-Za-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9]|[.-]\\d)`);
+      return files.filter((file) => pattern.test(sources.get(file)));
+    };
     const cases = Array.isArray(testCases.cases) ? testCases.cases : [];
     requirementTraceability = (Array.isArray(testCases.requirements) ? testCases.requirements : []).map((requirement) => {
       const linked = cases.filter((testCase) => Array.isArray(testCase.requirementIds) && testCase.requirementIds.includes(requirement.id));

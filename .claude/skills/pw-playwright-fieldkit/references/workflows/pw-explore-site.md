@@ -16,7 +16,8 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs <START_URL> --dep
 ```
 - If the site is large, keep `--depth 2` but raise `--max-pages` gradually.
 - To stay inside one section, add `--same-path` or `--include "^/docs"`.
-- To skip noisy areas, add `--exclude "/logout|/api/"`.
+- To skip noisy areas, add `--exclude "/api/|/print"`. Logout links are already
+  skipped when `--storage-state` is used.
 - If the site is a **single-page app** (React/Vue/etc.) and the crawl only finds a
   page or two, add `--spa` so client-rendered routes (navigated via clicks, not
   `<a href>`) are discovered too.

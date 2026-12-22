@@ -17,19 +17,32 @@ export function extractPageFeatures(page) {
     // A stable-ish selector hint so a downstream test has something to target.
     const selectorHint = (el) => {
       if (el.id) return `#${CSS.escape(el.id)}`;
-      const testId = el.getAttribute("data-testid") || el.getAttribute("data-test") || el.getAttribute("data-cy");
-      if (testId) return `[data-testid="${testId}"]`;
-      const label = el.getAttribute("aria-label");
-      if (label) return `${el.tagName.toLowerCase()}[aria-label="${label}"]`;
-      const name = el.getAttribute("name");
-      if (name) return `${el.tagName.toLowerCase()}[name="${name}"]`;
-      if (el.tagName === "A" && el.getAttribute("href")) {
-        const href = el.getAttribute("href").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        return `a[href="${href}"]`;
+      const quoted = (value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\a ")}"`;
+      for (const attribute of ["data-testid", "data-test", "data-cy"]) {
+        const testId = el.getAttribute(attribute);
+        if (testId) return `[${attribute}=${quoted(testId)}]`;
       }
+      const tag = el.tagName.toLowerCase();
+      const label = el.getAttribute("aria-label");
+      if (label) return `${tag}[aria-label=${quoted(label)}]`;
+      const name = el.getAttribute("name");
+      if (name) return `${tag}[name=${quoted(name)}]`;
+      if (tag === "a" && el.getAttribute("href")) return `a[href=${quoted(el.getAttribute("href"))}]`;
       const t = text(el);
       if (t && el.tagName === "BUTTON") return `role=button >> text=${t}`;
       return null;
+    };
+
+    // Simplified accessible-name lookup: ARIA first, then content, then title.
+    const accessibleName = (el) => {
+      const labelledby = (el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+        .map((id) => text(document.getElementById(id))).join(" ").trim();
+      const input = el.tagName === "INPUT"
+        ? el.value || el.alt || { submit: "Submit", reset: "Reset" }[el.type] || ""
+        : "";
+      return labelledby || (el.getAttribute("aria-label") || "").trim() || text(el) || input
+        || [...el.querySelectorAll("img[alt],[aria-label]")].map((child) => child.getAttribute("aria-label") || child.alt || "").join(" ").trim()
+        || (el.getAttribute("title") || "").trim();
     };
 
     // Links (same-doc navigation targets)
@@ -39,13 +52,15 @@ export function extractPageFeatures(page) {
         href: a.href,
         declaredHref: a.getAttribute("href"),
         text: text(a),
-        accessibleName: text(a) || a.getAttribute("aria-label") || a.getAttribute("aria-labelledby") || a.getAttribute("title") || a.querySelector("img[alt]")?.alt || "",
+        accessibleName: accessibleName(a),
         rel: a.rel || null,
         target: a.target || null,
         selectorHint: selectorHint(a),
       }));
 
     const assets = [...document.querySelectorAll("img[src],script[src],link[href],source[src],video[src],audio[src]")]
+      // Connection hints name an origin, not a fetchable resource.
+      .filter((el) => !(el.tagName === "LINK" && /\b(?:preconnect|dns-prefetch)\b/i.test(el.rel)))
       .map((el) => ({
         tag: el.tagName.toLowerCase(),
         url: el.src || el.href,
@@ -70,7 +85,8 @@ export function extractPageFeatures(page) {
       hasAccessibleLabel: !!(
         (el.labels && [...el.labels].some((label) => text(label))) ||
         el.getAttribute("aria-label")?.trim() ||
-        el.getAttribute("aria-labelledby")
+        el.getAttribute("aria-labelledby") ||
+        el.getAttribute("title")?.trim()
       ),
       selectorHint: selectorHint(el),
     });
@@ -93,7 +109,7 @@ export function extractPageFeatures(page) {
       .filter((b) => visible(b))
       .map((b) => ({
         text: text(b) || b.value || b.getAttribute("aria-label") || "",
-        accessibleName: text(b) || b.value || b.getAttribute("aria-label") || b.getAttribute("aria-labelledby") || "",
+        accessibleName: accessibleName(b),
         disabled: b.disabled || b.getAttribute("aria-disabled") === "true",
         selectorHint: selectorHint(b),
       }));
@@ -160,6 +176,7 @@ export function extractPageFeatures(page) {
       },
       headings,
       landmarks,
+      hasMain: [...document.querySelectorAll("main,[role=main]")].some(visible),
       links,
       assets,
       forms,

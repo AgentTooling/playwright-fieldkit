@@ -3,7 +3,7 @@
 // .py emits Python/pytest, while JS/TS extensions emit @playwright/test.
 
 import { extname } from "node:path";
-import { flowAction } from "./flow-actions.mjs";
+import { envParts, flowAction } from "./flow-actions.mjs";
 import { STATE_AUDIT_SOURCE } from "./state-audit.mjs";
 
 function tsString(value) {
@@ -13,6 +13,18 @@ function tsString(value) {
 function pyString(value) {
   // A JSON string literal is also a valid Python string literal.
   return JSON.stringify(String(value));
+}
+
+// Values may reference ${env:NAME}; generated tests read it at run time so the
+// secret itself is never written to source.
+function tsValue(value) {
+  const parts = envParts(value).map((part) => (part.env ? `(process.env.${part.env} ?? '')` : tsString(part)));
+  return parts.length ? parts.join(" + ") : "''";
+}
+
+function pyValue(value) {
+  const parts = envParts(value).map((part) => (part.env ? `os.environ[${pyString(part.env)}]` : pyString(part)));
+  return parts.length ? parts.join(" + ") : '""';
 }
 
 function regexText(value) {
@@ -42,11 +54,11 @@ function stepToTypeScript(step, index) {
     case "click":
       return `  await page.locator(${tsString(target)}).first().click();`;
     case "fill":
-      return `  await page.locator(${tsString(target)}).first().fill(${tsString(value ?? "")});`;
+      return `  await page.locator(${tsString(target)}).first().fill(${tsValue(value)});`;
     case "type":
-      return `  await page.locator(${tsString(target)}).first().pressSequentially(${tsString(value ?? "")});`;
+      return `  await page.locator(${tsString(target)}).first().pressSequentially(${tsValue(value)});`;
     case "select":
-      return `  await page.locator(${tsString(target)}).first().selectOption(${tsString(value ?? "")});`;
+      return `  await page.locator(${tsString(target)}).first().selectOption(${tsValue(value)});`;
     case "check":
       return `  await page.locator(${tsString(target)}).first().check();`;
     case "uncheck":
@@ -74,11 +86,13 @@ function stepToTypeScript(step, index) {
     case "expectNotVisible":
       return `  await expect(page.locator(${tsString(target)}).first()).toBeHidden();`;
     case "expectValue":
-      return `  await expect(page.locator(${tsString(target)}).first()).toHaveValue(${tsString(value ?? "")});`;
+      return `  await expect(page.locator(${tsString(target)}).first()).toHaveValue(${tsValue(value)});`;
     case "expectCount":
       return `  await expect(page.locator(${tsString(target)})).toHaveCount(${Number(value) || 0});`;
     case "auditA11y":
       return `  const a11yIssues${index} = await page.evaluate(${STATE_AUDIT_SOURCE}, ${JSON.stringify(Array.isArray(step.allow) ? step.allow : [])});\n  expect(a11yIssues${index}, ${tsString(`accessibility state ${target}`)}).toEqual([]);`;
+    case "dialog":
+      return `  page.once('dialog', dialog => dialog.${target}(${target === "accept" && value !== undefined ? tsValue(value) : ""}));`;
     case "screenshot":
       return `  await page.screenshot({ path: ${tsString(`screenshots/${screenshotName(target)}.png`)} });`;
     default:
@@ -107,11 +121,11 @@ function stepToPython(step, index) {
     case "click":
       return `    page.locator(${pyString(target)}).first.click()`;
     case "fill":
-      return `    page.locator(${pyString(target)}).first.fill(${pyString(value ?? "")})`;
+      return `    page.locator(${pyString(target)}).first.fill(${pyValue(value)})`;
     case "type":
-      return `    page.locator(${pyString(target)}).first.press_sequentially(${pyString(value ?? "")})`;
+      return `    page.locator(${pyString(target)}).first.press_sequentially(${pyValue(value)})`;
     case "select":
-      return `    page.locator(${pyString(target)}).first.select_option(${pyString(value ?? "")})`;
+      return `    page.locator(${pyString(target)}).first.select_option(${pyValue(value)})`;
     case "check":
       return `    page.locator(${pyString(target)}).first.check()`;
     case "uncheck":
@@ -139,11 +153,13 @@ function stepToPython(step, index) {
     case "expectNotVisible":
       return `    expect(page.locator(${pyString(target)}).first).to_be_hidden()`;
     case "expectValue":
-      return `    expect(page.locator(${pyString(target)}).first).to_have_value(${pyString(value ?? "")})`;
+      return `    expect(page.locator(${pyString(target)}).first).to_have_value(${pyValue(value)})`;
     case "expectCount":
       return `    expect(page.locator(${pyString(target)})).to_have_count(${Number(value) || 0})`;
     case "auditA11y":
       return `    a11y_issues_${index} = page.evaluate(${pyString(`(${STATE_AUDIT_SOURCE})`)}, ${JSON.stringify(Array.isArray(step.allow) ? step.allow : [])})\n    assert a11y_issues_${index} == [], f"accessibility state ${String(target).replace(/[^a-z0-9 ]/gi, "")}: {a11y_issues_${index}}"`;
+    case "dialog":
+      return `    page.once("dialog", lambda dialog: dialog.${target}(${target === "accept" && value !== undefined ? pyValue(value) : ""}))`;
     case "screenshot":
       return `    Path("screenshots").mkdir(exist_ok=True)\n    page.screenshot(path=${pyString(`screenshots/${screenshotName(target)}.png`)})`;
     default:
@@ -182,11 +198,11 @@ ${body}
 
 function generatePython(flow) {
   const needsPath = flow.steps.some((step) => flowAction(step) === "screenshot");
-  const imports = ["import re", needsPath ? "from pathlib import Path" : null, "", "from playwright.sync_api import Page, expect"].filter((line) => line !== null).join("\n");
+  const body = flow.steps.map(stepToPython).join("\n");
+  const imports = [body.includes("os.environ[") ? "import os" : null, "import re", needsPath ? "from pathlib import Path" : null, "", "from playwright.sync_api import Page, expect"].filter((line) => line !== null).join("\n");
   const base = flow.baseUrl
     ? `\n\n# Configure pytest-playwright's base_url as ${pyString(flow.baseUrl)}, or make page.goto() paths absolute.`
     : "";
-  const body = flow.steps.map(stepToPython).join("\n");
   return `${imports}${base}\n\n\ndef ${pythonTestName(flow.name)}(page: Page) -> None:\n${body}\n`;
 }
 

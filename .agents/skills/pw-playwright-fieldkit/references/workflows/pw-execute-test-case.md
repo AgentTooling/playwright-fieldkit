@@ -76,6 +76,8 @@ data, and side effects. Confirm that the target is authorized. Do not execute a
 purchase, deletion, message, or other destructive/external action without the
 user explicitly approving it and the cleanup plan. Keep credentials and
 personal data out of the flow and trace; prefer saved test authentication state.
+If the case must type a credential, use `"value": "${env:NAME}"`; the trace still
+records what was typed.
 
 ## Step 3 — Offer headed or headless execution
 

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -11,7 +11,8 @@ import { parseRobots, robotsMatcher } from "../lib/sitemap.mjs";
 import { createScope } from "../lib/scope.mjs";
 import { languageFromTestPath } from "../lib/gen-test.mjs";
 import { auditPages, auditLinkCheck, insecureHops } from "../lib/audit.mjs";
-import { redact } from "../lib/util.mjs";
+import { isLogoutUrl, normalizeUrl, parseArgsStrict, redact } from "../lib/util.mjs";
+import { envParts, hasLiteralSecret, reportableStep, resolveEnv } from "../lib/flow-actions.mjs";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = resolve(TEST_DIR, "..");
@@ -19,6 +20,9 @@ const SKILL_DIR = resolve(SCRIPTS_DIR, "..");
 const WORKSPACE_ROOT = resolve(SKILL_DIR, "../../..");
 const FIXTURE_DIR = join(TEST_DIR, "fixture");
 const TEST_BROWSER = process.env.TEST_BROWSER || "chromium";
+// Read through ${env:…} by the flow fixture and by the tests generated from it.
+const TEST_SECRET = "fieldkit-secret-value";
+process.env.FIELDKIT_TEST_SECRET = TEST_SECRET;
 
 const ROUTES = new Map([
   ["/about.html", "about.html"],
@@ -146,13 +150,90 @@ Allow: /private/public
   assert.equal(redact("contact ops@example.com"), "contact [REDACTED]", "email was not redacted");
   console.log("✓ audit units: insecure-redirect detection and bearer/email redaction");
 
+  for (const [input, expected] of [
+    ["https://a.test/cb?access_token=abc&x=1", "https://a.test/cb?access_token=[REDACTED]&x=1"],
+    ["https://a.test/cb#id_token=abc", "https://a.test/cb#id_token=[REDACTED]"],
+    ["https://a.test/cb?code=abc", "https://a.test/cb?code=[REDACTED]"],
+    ["https://a.test/login?next=%2Fcb%3Ftoken%3Dabc%26x%3D1", "https://a.test/login?next=%2Fcb%3Ftoken%3D[REDACTED]%26x%3D1"],
+    ['<a href="/x?token=abc">y</a>', '<a href="/x?token=[REDACTED]">y</a>'],
+    ["jwt eyJhbGciOiJI.eyJzdWIiOiIx.c2ln", "jwt [REDACTED]"],
+    ["https://a.test/list?country_code=US&monkey=1&page=2", "https://a.test/list?country_code=US&monkey=1&page=2"],
+    ["https://cdn.test/npm/pkg@1.2.3/x.js and logo@2x.png", "https://cdn.test/npm/pkg@1.2.3/x.js and logo@2x.png"],
+  ]) {
+    assert.equal(redact(input), expected);
+    assert.equal(redact(expected), expected, "redaction was not idempotent");
+  }
+
+  const parsed = parseArgsStrict(["--headed", "https://a.test", "--exclude", "0", "--depth=3", "--no-aria", "--click", "a", "--click", "b"]);
+  assert.deepEqual(parsed._, ["https://a.test"], "a boolean option swallowed the URL after it");
+  assert.equal(parsed.exclude, "0", "a numeric-looking string option was coerced");
+  assert.equal(parsed.depth, 3);
+  assert.equal(parsed.aria, false);
+  assert.deepEqual(parsed.click, ["a", "b"]);
+  assert.throws(() => parseArgsStrict(["--respect-robot"]), /Unknown option/, "a mistyped safety option was ignored");
+  assert.throws(() => parseArgsStrict(["--max-pages", "abc"]), /non-negative number/);
+  assert.throws(() => parseArgsStrict(["--include", "--spa"]), /requires a value/);
+  assert.throws(() => parseArgsStrict(["--out", "a", "--out", "b"]), /only once/);
+
+  assert.equal(normalizeUrl("https://a.test/x/?b=2&a=/"), "https://a.test/x?a=%2F&b=2", "normalization altered a query value");
+  assert.equal(normalizeUrl("https://a.test/#/orders"), "https://a.test/#/orders", "client-side hash route was dropped");
+  assert.equal(normalizeUrl("https://a.test/x#section"), "https://a.test/x");
+  for (const url of ["/logout", "/users/sign_out", "/auth/logoff?x=1", "/#/signout", "/logout.php"]) assert(isLogoutUrl(`https://a.test${url}`), `${url} was not recognized as logout`);
+  for (const url of ["/blog/outlook", "/logouts-explained", "/login", "/catalogout"]) assert(!isLogoutUrl(`https://a.test${url}`), `${url} was mistaken for logout`);
+
+  assert.equal(resolveEnv("a-${env:X}", { X: "1" }), "a-1");
+  assert.throws(() => resolveEnv("${env:NOPE}", {}), /NOPE is not set/);
+  assert.deepEqual(envParts("a-${env:X}"), ["a-", { env: "X" }]);
+  assert(hasLiteralSecret({ fill: "input[name=password]", value: "hunter2" }));
+  assert(!hasLiteralSecret({ fill: "input[name=password]", value: "${env:PW}" }));
+  assert(!hasLiteralSecret({ fill: "#passenger", value: "Ann" }));
+  assert.equal(reportableStep({ fill: "#password", value: "hunter2" }).value, "[REDACTED]");
+  console.log("✓ units: redaction, option parsing, URL normalization, logout detection, and flow secrets");
+
   let variant = "baseline";
   let origin = "";
+  let logoutHits = 0;
+  // A second origin standing in for a site the user is not authorized to test.
+  let outsideOrigin = "";
+  const outsideHits = [];
+  const outsideServer = createServer((request, response) => {
+    outsideHits.push(`${request.method} ${request.url}`);
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end("<html><title>Outside</title><h1>Outside</h1></html>");
+  });
   const server = createServer((request, response) => {
     const pathname = new URL(request.url, origin || "http://127.0.0.1").pathname;
     if (pathname === "/declared-target.html") {
       response.writeHead(302, { location: "/final-target.html", "cache-control": "no-store" });
       response.end();
+      return;
+    }
+    if (pathname === "/leave-scope") {
+      response.writeHead(302, { location: `${outsideOrigin}/landed?access_token=leaked-token`, "cache-control": "no-store" });
+      response.end();
+      return;
+    }
+    if (pathname === "/guard") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      response.end(readFileSync(join(FIXTURE_DIR, "guard.html"), "utf8").replaceAll("{{OUTSIDE}}", outsideOrigin));
+      return;
+    }
+    if (pathname === "/head-forbidden") {
+      response.writeHead(request.method === "HEAD" ? 403 : 200, { "content-type": "text/html" });
+      response.end();
+      return;
+    }
+    if (pathname === "/logout") {
+      logoutHits++;
+      response.end("bye");
+      return;
+    }
+    if (pathname === "/api/slow") {
+      setTimeout(() => response.end("{}"), 400);
+      return;
+    }
+    if (pathname === "/robots.txt" && variant === "guard") {
+      response.end(`User-agent: *\nSitemap: ${outsideOrigin}/sitemap.xml`);
       return;
     }
     if (pathname === "/external-redirect") {
@@ -187,6 +268,8 @@ Allow: /private/public
   let passed = false;
   try {
     await listen(server);
+    await listen(outsideServer);
+    outsideOrigin = `http://127.0.0.1:${outsideServer.address().port}`;
     const address = server.address();
     origin = `http://127.0.0.1:${address.port}`;
 
@@ -215,6 +298,41 @@ Allow: /private/public
     const scopeRedirectDir = join(workDir, "scope-redirect");
     await run("inspect.mjs", [`${origin}/external-redirect`, "--scope-config", scopeConfig, "--wait", "0", "--no-a11y", "--no-html", "--browser", TEST_BROWSER, "--out", scopeRedirectDir]);
     assert.equal(readJson(join(scopeRedirectDir, "inspect.json")).nav.ok, false, "navigation guard allowed a redirect outside the scope");
+
+    // The allowlist must hold against the server's own redirects and robots.txt.
+    variant = "guard";
+    const guardScope = join(workDir, "guard-scope.json");
+    writeFileSync(guardScope, JSON.stringify({ allowedOrigins: [origin] }));
+    const guardAuth = join(workDir, "guard-auth.json");
+    writeFileSync(guardAuth, JSON.stringify({ cookies: [], origins: [] }));
+    const guardDir = join(workDir, "guard");
+    const guardArgs = ["--check-links", "--link-delay", "0", "--depth", "1", "--audit-request-ms", "200", "--no-screenshots", "--browser", TEST_BROWSER, "--scope-config", guardScope];
+    await run("crawl.mjs", [...guardArgs, `${origin}/guard`, "--storage-state", guardAuth, "--out", guardDir]);
+    const guard = readJson(join(guardDir, "crawl.json"));
+    const left = guard.pages.find((page) => page.url.endsWith("/leave-scope"));
+    assert.equal(left.nav.ok, false, "a redirect outside the allowlist was treated as a visited page");
+    assert.equal(left.features, null, "content outside the allowlist was read");
+    assert(!outsideHits.some((hit) => hit.includes("sitemap")), "a robots.txt sitemap outside the allowlist was fetched");
+    // Only Chromium can stop the hop itself; the others abandon the page after it.
+    if (TEST_BROWSER === "chromium") assert.deepEqual(outsideHits, [], "an out-of-scope origin was contacted");
+    assert.equal(guard.pages.filter((page) => page.nav.ok).length, guard.pages.length - 1, "a blocked navigation broke the pages after it");
+    assert(!JSON.stringify(guard).includes("leaked-token"), "a token in a redirect URL reached crawl.json");
+    assert(!readFileSync(join(guardDir, "report.md"), "utf8").includes("leaked-token"), "a token in a redirect URL reached report.md");
+    assert.equal(logoutHits, 0, "an authenticated crawl followed a logout link");
+    assert(guard.logoutSkipped.some((url) => url.endsWith("/logout")), "the skipped logout link was not reported");
+    assert.equal(guard.linkCheck.broken, 0, "a healthy link was reported broken");
+    const guardPage = guard.pages.find((page) => page.url.endsWith("/guard"));
+    assert.deepEqual(guardPage.features.buttons.map((button) => button.selectorHint), ['[data-test="save"]', "#icon", "#titled"], "selector hint named the wrong attribute");
+    assert(!guard.audit.some((entry) => entry.code === "unnamed-button" && entry.url.endsWith("/guard")), "a button named by image alt or title was reported unnamed");
+    assert(guard.audit.some((entry) => entry.code === "slow-request"), "--audit-request-ms below the default had no effect");
+    const guardClickDir = join(workDir, "guard-click");
+    await run("inspect.mjs", [`${origin}/guard#/route`, "--click", "#leave", "--wait", "50", "--scope-config", guardScope, "--no-a11y", "--no-html", "--browser", TEST_BROWSER, "--out", guardClickDir]);
+    const guardClick = readJson(join(guardClickDir, "inspect.json"));
+    assert(guardClick.url.endsWith("/guard#/route"), "inspect dropped the client-side route from the URL");
+    assert.notEqual(guardClick.states[1].features?.title, "Outside", "a click read content outside the allowlist");
+    if (TEST_BROWSER === "chromium") assert.deepEqual(outsideHits, [], "a click contacted an out-of-scope origin");
+    variant = "baseline";
+    console.log("✓ guard: redirects, sitemap pointers, logout links, token redaction, and false-positive checks");
 
     const baselineDir = join(workDir, "baseline");
     await run("crawl.mjs", [
@@ -338,11 +456,14 @@ Allow: /private/public
     );
 
     const coverageTest = join(workDir, "test_existing.py");
-    writeFileSync(coverageTest, `def test_existing(page):\n    page.goto("/flow.html")\n`);
+    writeFileSync(coverageTest, `def test_existing(page):\n    page.goto("/flow.html")\n    page.wait_for_url(re.compile(re.escape("/about.html")))\n`);
+    const coverageRegexTest = join(workDir, "existing.spec.ts");
+    writeFileSync(coverageRegexTest, "await page.waitForURL(/\\/inspect\\.html/);\n");
     const coverageDir = join(workDir, "coverage");
-    await run("coverage.mjs", [baselineDir, coverageTest, "--out", coverageDir]);
+    await run("coverage.mjs", [baselineDir, coverageTest, coverageRegexTest, "--out", coverageDir]);
     const coverage = readJson(join(coverageDir, "coverage-gaps.json"));
     assert(coverage.coveredRoutes.includes("/flow.html"), "coverage analysis missed literal navigation");
+    assert(coverage.coveredRoutes.includes("/about.html") && coverage.coveredRoutes.includes("/inspect.html"), "coverage analysis missed regex URL assertions");
     assert(coverage.uncoveredRoutes.includes("/removed.html"), "coverage analysis omitted an uncovered crawl route");
     const requirementTest = join(workDir, "test_coupon_case.py");
     writeFileSync(requirementTest, `def test_coupon_case(page):\n    """TC-COUPON-001"""\n    page.goto("/flow.html")\n`);
@@ -355,6 +476,12 @@ Allow: /private/public
     assert.equal(uncoveredRequirement.testEvidence.length, 0, "requirement traceability invented test evidence");
     assert(readFileSync(join(coverageCasesDir, "coverage-gaps.md"), "utf8").includes("## Requirement traceability to permanent tests"), "coverage report omitted requirement traceability");
 
+    const idTest = join(workDir, "test_prefix.py");
+    writeFileSync(idTest, "# REQ-COUPON-12 TC-COUPON-0011\n");
+    const prefixDir = join(workDir, "coverage-prefix");
+    await run("coverage.mjs", [baselineDir, idTest, "--test-cases", join(testCaseDir, "test-cases.json"), "--out", prefixDir]);
+    assert(readJson(join(prefixDir, "coverage-gaps.json")).requirementTraceability.every((entry) => !entry.testEvidence.length), "a longer ID was credited to its prefix");
+
     const matrixSource = join(workDir, "matrix-source.json");
     writeFileSync(matrixSource, JSON.stringify({ variants: [
       { name: "customer-chromium", role: "customer", browser: "chromium", command: [process.execPath, "-e", "process.exit(0)"] },
@@ -363,6 +490,12 @@ Allow: /private/public
     const matrixDir = join(workDir, "matrix");
     await run("matrix.mjs", [matrixSource, "--out", matrixDir]);
     assert.equal(readJson(join(matrixDir, "matrix.json")).results.length, 2, "matrix runner omitted variants");
+    writeFileSync(matrixSource, JSON.stringify({ variants: [
+      { name: "missing", command: ["fieldkit-no-such-command"] },
+      { name: "after", command: [process.execPath, "-e", "process.exit(0)"] },
+    ] }));
+    await assert.rejects(run("matrix.mjs", [matrixSource, "--out", matrixDir]), /exited 1/);
+    assert.deepEqual(readJson(join(matrixDir, "matrix.json")).results.map((result) => result.code), [127, 0], "a command that cannot start aborted the matrix");
 
     const triageDir = join(workDir, "triage");
     await assert.rejects(
@@ -435,13 +568,19 @@ Allow: /private/public
     await run("flow.mjs", [flowPath, "--wait", "0", "--browser", TEST_BROWSER, "--out", flowDir, "--trace", "--gen-test", specPath]);
     const flow = readJson(join(flowDir, "flow.json"));
     assert.equal(flow.passed, true);
-    assert.equal(flow.results.length, 14);
+    assert.equal(flow.results.length, 19);
+    assert(!JSON.stringify(flow).includes(TEST_SECRET) && !readFileSync(join(flowDir, "flow.md"), "utf8").includes(TEST_SECRET), "an environment secret reached the flow report");
     assert.equal(flow.trace, join(flowDir, "trace.zip"));
     assert(readFileSync(flow.trace).length > 0, "flow trace was empty");
     assert(readFileSync(join(flowDir, "flow.md"), "utf8").includes("**Playwright trace:**"), "flow report omitted its trace");
     const spec = readFileSync(specPath, "utf8");
     for (const expected of ["page.route('**/api/unavailable'", "route.abort('failed')", ".hover()", ".scrollIntoViewIfNeeded()", ".toHaveValue('verified')", ".toHaveCount(2)", ".toBeHidden()", "accessibility state completed flow", "page.waitForURL(/\\/final-target\\.html/)", "toHaveURL(/\\/final-target\\.html/)"])
       assert(spec.includes(expected), `generated spec omitted ${expected}`);
+    assert(spec.includes("dialog.accept('DELETE')"), "generated spec omitted the dialog answer");
+    assert(spec.includes("process.env.FIELDKIT_TEST_SECRET") && !spec.includes(TEST_SECRET), "generated spec did not read the secret from the environment");
+    const generatedCoverageDir = join(workDir, "coverage-generated");
+    await run("coverage.mjs", [baselineDir, specPath, "--out", generatedCoverageDir]);
+    assert(readJson(join(generatedCoverageDir, "coverage-gaps.json")).coveredRoutes.includes("/flow.html"), "coverage missed a route in a generated spec");
     new Function(spec.replace(/^import .*$/m, "let test, expect;")); // regression: URL regexes with slashes must stay syntactically valid
     if (process.env.EXECUTE_GENERATED_TEST === "1") {
       const cli = join(SCRIPTS_DIR, "node_modules", "@playwright", "test", "cli.js");
@@ -458,6 +597,7 @@ Allow: /private/public
     const pythonSpec = readFileSync(pythonSpecPath, "utf8");
     for (const expected of ["from playwright.sync_api import Page, expect", "page.route(\"**/api/unavailable\"", "route.abort(\"failed\")", ".hover()", ".scroll_into_view_if_needed()", ".to_have_value(\"verified\")", ".to_have_count(2)", ".to_be_hidden()", "accessibility state completed flow", "wait_for_url(re.compile(re.escape(\"/final-target.html\")))", "to_have_url(re.compile(re.escape(\"/final-target.html\")))"])
       assert(pythonSpec.includes(expected), `generated Python test omitted ${expected}`);
+    assert(pythonSpec.includes('os.environ["FIELDKIT_TEST_SECRET"]') && pythonSpec.startsWith("import os\n") && !pythonSpec.includes(TEST_SECRET), "generated Python test did not read the secret from the environment");
     if (process.env.EXECUTE_GENERATED_PYTHON_TEST === "1") {
       const python = process.env.PYTHON_EXECUTABLE || "python3";
       await runCommand(python, ["-m", "pytest", pythonSpecPath, "--base-url", origin, "--browser", TEST_BROWSER], pythonFlowDir);
@@ -500,6 +640,7 @@ Allow: /private/public
     const authOut = join(workDir, "auth", "auth.json");
     await run("save-auth.mjs", ["--flow", authFlowPath, "--out", authOut, "--browser", TEST_BROWSER, "--scope-config", scopeConfig]);
     assert(Array.isArray(readJson(authOut).cookies), "scripted save-auth did not write a storage state");
+    if (process.platform !== "win32") assert.equal(statSync(authOut).mode & 0o077, 0, "saved session is readable by other users");
     const badAuthFlowPath = join(workDir, "bad-login-flow.json");
     writeFileSync(badAuthFlowPath, JSON.stringify({ baseUrl: origin, steps: [{ goto: "/flow.html" }, { frobnicate: "#x" }] }));
     await assert.rejects(
@@ -584,6 +725,7 @@ Allow: /private/public
     throw error;
   } finally {
     await close(server).catch(() => {});
+    await close(outsideServer).catch(() => {});
     if (passed) rmSync(workDir, { recursive: true, force: true });
   }
 }

@@ -45,12 +45,18 @@ function execute(command, timeoutMs) {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, timeoutMs);
+    let killTimer;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    }, timeoutMs);
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
+    child.on("error", (error) => reject(new Error(`Could not start "${command[0]}": ${error.message}`)));
     child.on("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       resolveRun({ code: timedOut ? 124 : (code ?? 1), timedOut, durationMs: Date.now() - started, stdout, stderr });
     });
   });

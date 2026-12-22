@@ -36,7 +36,7 @@ export function summarizeFindings(pages) {
   return findings;
 }
 
-export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt, config, robots, sitemapSeeded = 0, linkCheck = null }) {
+export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt, config, robots, sitemapSeeded = 0, linkCheck = null, logoutSkipped = [] }) {
   const findings = summarizeFindings(pages);
   const errorPages = findings.filter((f) => f.severity === "error");
   const forms = pages.flatMap((p) => (p.features?.forms || []).map((f) => ({ url: p.url, ...f })));
@@ -51,6 +51,10 @@ export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt,
   );
 
   const L = [];
+  // Say so when a section is cut short, so a reader never mistakes it for complete.
+  const more = (items, shown, indent = "") => {
+    if (items.length > shown) L.push(`${indent}- _…and ${items.length - shown} more in crawl.json._`);
+  };
   L.push(`# Site exploration report`);
   L.push("");
   L.push(`- **Start URL:** ${startUrl}`);
@@ -60,6 +64,7 @@ export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt,
   L.push(`- **Duration:** ${((finishedAt - startedAt) / 1000).toFixed(1)}s`);
   L.push(`- **Config:** depth ${config.depth}, max ${config.maxPages} pages, browser ${config.browser}${config.device ? `, device ${config.device}` : ""}${config.spa ? ", SPA mode" : ""}`);
   if (sitemapSeeded) L.push(`- **Sitemap:** seeded ${sitemapSeeded} URL(s) from robots.txt/sitemap.xml`);
+  if (logoutSkipped.length) L.push(`- **Logout links skipped:** ${logoutSkipped.length} (they would end the saved session; \`--allow-logout\` visits them)`);
   L.push("");
 
   L.push(`## 1. Problems found (fix these)`);
@@ -67,12 +72,15 @@ export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt,
   for (const f of findings.slice(0, 40)) {
     L.push(`- **[${f.severity.toUpperCase()}]** ${f.url}`);
     for (const r of f.reasons.slice(0, 6)) L.push(`  - ${r}`);
+    more(f.reasons, 6, "  ");
   }
+  more(findings, 40);
   L.push("");
 
   L.push(`## 2. Site map (pages visited)`);
   for (const p of pages) {
-    const status = p.nav?.ok ? p.nav.status : `FAIL`;
+    // Moving between client-side hash routes loads no document, so has no status.
+    const status = p.nav?.ok ? p.nav.status ?? "route" : `FAIL`;
     L.push(`- \`${status}\` [${truncate(p.features?.title || "(no title)", 60)}](${p.url}) — ${p.features?.counts?.links ?? 0} links, ${p.features?.counts?.forms ?? 0} forms, ${p.features?.counts?.interactive ?? 0} interactive`);
   }
   L.push("");
@@ -89,6 +97,7 @@ export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt,
       L.push(`- \`${f.method.toUpperCase()}\` ${f.action || "(no action)"} on ${f.url}`);
       L.push(`  - fields: ${fields || "none"}${f.submit ? ` — submit: "${truncate(f.submit.text, 30)}"` : ""}`);
     }
+    more(forms, 25);
   } else {
     L.push(`_No forms found._`);
   }
@@ -127,7 +136,7 @@ export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt,
     L.push(`- **Slowest pages:**`);
     for (const p of slowest) L.push(`  - ${p.nav.ms} ms — ${truncate(p.url, 90)}`);
     if (slowRequests.length) {
-      L.push(`- **Slow requests (>3s):**`);
+      L.push(`- **Slow requests (>${config.auditRequestMs} ms):**`);
       for (const r of slowRequests.slice(0, 15)) L.push(`  - ${r.durationMs} ms \`${r.resourceType}\` ${truncate(r.url, 90)} (on ${truncate(r.page, 50)})`);
     }
   }
@@ -157,6 +166,7 @@ export function buildReport({ startUrl, pages, queueSeen, startedAt, finishedAt,
     L.push(`  - observed: ${truncate(item.observed, 180)}`);
     L.push(`  - remediation: ${item.remediation}`);
   }
+  more(audit, 60);
   L.push("");
 
   L.push(`## 8. Suggested next steps`);

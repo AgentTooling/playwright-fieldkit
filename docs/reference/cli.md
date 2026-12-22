@@ -7,7 +7,7 @@ start with the [User Guide](../user-guide.md). For a minimal setup, see the
 - [Concepts](#concepts)
 - [Installation](#installation)
 - [The tools](#the-tools)
-  - [crawl.mjs — walk the whole site](#crawlmjs--walk-the-whole-site)
+  - [crawl.mjs — walk the reachable site](#crawlmjs--walk-the-reachable-site)
   - [inspect.mjs — deep-dive one page](#inspectmjs--deep-dive-one-page)
   - [flow.mjs — run a user journey](#flowmjs--run-a-user-journey)
   - [record.mjs — learn from a demonstrated journey](#recordmjs--learn-from-a-demonstrated-journey)
@@ -84,9 +84,14 @@ established by the consuming project: commonly `pytest-playwright` for Python or
 ## The tools
 
 Run everything with
-`node ~/.agents/skills/pw-playwright-fieldkit/scripts/<name>.mjs`. The tools accept
-`--help` except `save-auth.mjs`, which currently requires a login URL or
-`--flow`.
+`node ~/.agents/skills/pw-playwright-fieldkit/scripts/<name>.mjs`. Every tool
+accepts `--help`.
+
+Options are checked before anything runs. An unknown option, a missing or
+non-numeric value, or a repeated single-use option stops the command with an
+error, so a typo such as `--respect-robot` is never silently ignored. Flags that
+take no value can go anywhere, including before the URL. Use `--key=<value>` for
+a value that begins with `--`.
 
 ### crawl.mjs — walk the reachable site
 
@@ -112,6 +117,7 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs <startUrl> [optio
 | `--device <name>` | — | Emulate a device, e.g. `"iPhone 13"`, `"Pixel 7"` (Playwright presets). |
 | `--spa` | off | Also click navigation-role elements to find client-rendered routes (see [SPA route discovery](#spa-route-discovery)). |
 | `--no-sitemap` | off | Skip `robots.txt`/`sitemap.xml` discovery for seeding. `robots.txt` is still fetched when `--respect-robots` is also used. |
+| `--allow-logout` | off | With `--storage-state`, also visit logout URLs, which are skipped by default (see [Authentication](#authentication)). |
 | `--respect-robots` | off | Skip paths matching `robots.txt` `Disallow` rules. |
 | `--delay <ms>` | `0` | Pause between page navigations to reduce request rate. |
 | `--no-aria` | off | Skip the per-page accessibility snapshot (used by `compare.mjs`). |
@@ -121,7 +127,7 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs <startUrl> [optio
 | `--user-agent <value>` | — | Override the browser user agent. |
 | `--ignore-https-errors` | off | Ignore HTTPS certificate errors (useful on authorized staging sites). |
 | `--audit-page-ms <ms>` | `5000` | Page-load threshold used by the deterministic audit. |
-| `--audit-request-ms <ms>` | `3000` | Slow-request threshold used by the deterministic audit report. |
+| `--audit-request-ms <ms>` | `3000` | Document and data requests slower than this are recorded and reported. |
 | `--check-links` | off | Check discovered HTTP(S) links and assets after crawling. |
 | `--link-concurrency <n>` | `4` | Maximum concurrent link-check workers. |
 | `--link-delay <ms>` | `100` | Minimum per-host delay between link checks. |
@@ -136,7 +142,7 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs <startUrl> [optio
 session). Sitemap URLs are added as seeds — this finds **unlinked pages** no
 link-crawl would reach — and the `robots.txt` `Disallow` list is reported under
 section 4 as candidate gated/internal areas. Nested sitemap indexes are followed;
-gzipped sitemaps (`.xml.gz`) are skipped. Disable with `--no-sitemap`.
+gzipped sitemaps (`.xml.gz`) and sitemaps outside an active allowlist are skipped. Disable with `--no-sitemap`.
 
 **Robots filtering and rate limiting.** Add `--respect-robots` to exclude paths
 that match the selected rules, including sitemap seeds. The parser selects the
@@ -154,7 +160,8 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs https://site.com 
 (`history.pushState`) with no real `<a href>`, so a plain crawl sees one page.
 With `--spa`, after reading a page the crawler also clicks *navigation-role*
 elements (`role=link/tab/menuitem`, `data-href/-to/-route`, `javascript:` anchors)
-and enqueues any route that changes the URL. It excludes elements inside forms,
+and enqueues any route that changes the URL. Hash routes (`#/orders`, `#!/orders`)
+count as separate pages, with or without `--spa`; ordinary `#section` anchors do not. It excludes elements inside forms,
 but a navigation-like element can still have an application-specific, mutating
 click handler. Use `--spa` only on an authorized target where those clicks are
 safe. It is also slower because it reloads the page between clicks. Use it when a
@@ -194,8 +201,9 @@ cleartext even though it lands back on HTTPS. Redirect chains are captured on
 every navigation; `--check-links` extends the same check to linked URLs.
 
 **Link checking (`--check-links`).** After the crawl, discovered visible/hidden
-HTTP(S) links and page assets are de-duplicated and checked with `HEAD`, falling
-back to `GET` when `HEAD` is unsupported. The report includes failures, 4xx/5xx
+HTTP(S) links and page assets are de-duplicated and checked with `HEAD`. Any
+`HEAD` failure is confirmed with `GET` before a link is called broken, because
+many servers reject `HEAD` for pages that work. The report includes failures, 4xx/5xx
 responses, redirect chains, final URLs, and source pages. Checks are bounded by
 the `--link-*` options. With an authorization allowlist active, targets and
 redirects outside it are recorded as skipped rather than contacted.
@@ -213,6 +221,14 @@ ports, and `*` wildcards are supported:
 ```json
 { "allowedOrigins": ["http://localhost:*", "*.staging.example.com"] }
 ```
+
+The allowlist also covers redirects. In Chromium, a redirect to an unlisted
+origin is blocked before the request is sent. Firefox and WebKit offer no hook
+for that, so the browser follows the server's redirect once, then FieldKit leaves
+the page without reading or interacting with it. Use Chromium when even one
+request to an unlisted origin matters. The allowlist limits page navigation and
+FieldKit's own requests; it does not block third-party scripts, images, or API
+calls made by an allowed page.
 
 Use `--scope-config <file>` to select another file. `--i-am-authorized` bypasses
 an active allowlist, but the override is recorded in JSON output and alongside
@@ -493,7 +509,7 @@ exactly one supported action key** plus any options that action needs, such as
   "steps": [
     { "goto": "/login" },
     { "fill": "input[name=email]", "value": "demo@example.com" },
-    { "fill": "input[name=password]", "value": "s3cret" },
+    { "fill": "input[name=password]", "value": "${env:APP_PASSWORD}" },
     { "click": "button[type=submit]" },
     { "waitForUrl": "dashboard" },
     { "expectText": "Welcome back" },
@@ -530,7 +546,16 @@ exactly one supported action key** plus any options that action needs, such as
 | `mockResponse` | `{ "mockResponse": "**/api/items", "status": 503, "body": {"error":"unavailable"} }` | Fulfill matching requests with a deterministic response. Define before the request-triggering step. |
 | `mockAbort` | `{ "mockAbort": "**/api/items", "errorCode": "failed" }` | Abort matching requests to exercise network-failure handling. |
 | `auditA11y` | `{ "auditA11y": "open dialog", "allow": [] }` | Assert the current interactive state has no deterministic accessibility findings except explicitly allowed finding codes. |
+| `dialog` | `{ "dialog": "accept", "value": "text" }` | Answer the **next** alert, confirm, or prompt with `accept` or `dismiss`; `value` fills a prompt. Put it directly before the step that opens the dialog. Dialogs are otherwise dismissed. |
 | `screenshot` | `{ "screenshot": "label" }` | Save a screenshot. |
+
+**Secrets.** Write `${env:NAME}` inside a `value` to read it from the
+environment. The run stops before opening a browser if the variable is not set.
+Reports keep the placeholder, and generated tests read `process.env.NAME` or
+`os.environ["NAME"]`, so the secret is never written to them. A literal value
+typed into a field whose selector looks like a password or token is shown as
+`[REDACTED]` in reports, but it still reaches the generated test, so FieldKit
+warns about it. Playwright traces record what was typed in every case.
 
 The `expect*` actions are what make a flow a *test*: if the condition isn't met,
 the flow fails at that step and tells you why. Generating a test with
@@ -583,9 +608,15 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/flow.mjs    checkout.json -
 
 > ⚠️ **`auth.json` contains live session cookies. Treat it like a password.**
 > It's already in `.gitignore`. Never commit it, print it, or paste it into a
-> report. Sessions expire — re-run `save-auth.mjs` when crawls start hitting the
+> report. It is saved readable only by your user account. Sessions expire — re-run `save-auth.mjs` when crawls start hitting the
 > login page. For role-based discovery, save one file per role
 > (`admin.auth.json`, `user.auth.json`) and compare crawls.
+
+**Logout links are skipped.** With `--storage-state`, `crawl.mjs` does not visit,
+link-check, or (with `--spa`) click logout and sign-out links. Following one ends
+the session for the rest of the crawl and usually invalidates `auth.json`. The
+skipped URLs are listed in the report. Pass `--allow-logout` to include them, and
+use `--exclude` for logout URLs with unusual names.
 
 ---
 
@@ -607,8 +638,8 @@ playwright-report-explore/
 3. **Interactive features & forms** — forms (with fields), login walls, widgets.
 4. **Possibly undocumented / gated features** — beta markers, hidden links, and
    `robots.txt` Disallow paths.
-5. **Performance** — average load time, slowest pages, and slow requests (>3s
-   documents and XHR/fetch calls).
+5. **Performance** — average load time, slowest pages, and slow requests
+   (documents and XHR/fetch calls above `--audit-request-ms`).
 6. **Link check** — results when `--check-links` was requested.
 7. **Deterministic quality audit** — accessibility, performance, and security
    findings with severity, evidence, and remediation.
@@ -729,10 +760,12 @@ node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs https://site.com 
   destructive steps against production; use a staging environment.
 - **Don't overload servers.** Keep `--max-pages` sensible; use `--delay` to
   reduce the request rate and `--respect-robots` when appropriate for the target.
-- **Redaction is best-effort, not comprehensive.** It covers selected sensitive
-  URL query parameters, bearer tokens, and unusually long email-like strings.
-  Ordinary email addresses and arbitrary secrets embedded in HTML or console text
-  may remain. Review every artifact before sharing, and never commit `auth.json`.
+- **Redaction is best-effort, not comprehensive.** Reports mask token-, password-,
+  and key-like URL parameters, bearer tokens, JWTs, and email addresses. Names,
+  other personal data, and arbitrary secrets in page text remain, and screenshots
+  and traces are not redacted at all. An unfinished crawl's `.crawl-state.json` is
+  also unredacted, because resuming needs the real URLs. Review every artifact
+  before sharing, and never commit `auth.json`.
 - **Respect robots/terms** of sites you don't control.
 
 See also [Installation](../setup/installation.md) and

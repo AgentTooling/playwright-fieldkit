@@ -11,14 +11,22 @@ import { normalizeUrl, sameOrigin } from "./util.mjs";
 
 const LOC_RE = /<loc>\s*([^<\s]+)\s*<\/loc>/gi;
 
-async function fetchText(context, url, timeout = 15000) {
+// Follows redirects by hand so each hop is checked against the allowlist:
+// context.request bypasses the navigation guard.
+async function fetchText(context, url, scope, timeout = 15000) {
   try {
-    const res = await context.request.get(url, { timeout, failOnStatusCode: false });
-    if (!res.ok()) return null;
-    return await res.text();
-  } catch {
-    return null;
-  }
+    for (let hop = 0, target = url; hop < 6; hop++) {
+      if (scope?.enabled && !scope.isAllowed(target)) return { outside: target };
+      const res = await context.request.get(target, { timeout, failOnStatusCode: false, maxRedirects: 0 });
+      const { location } = res.headers();
+      if (res.status() >= 300 && res.status() < 400 && location) {
+        target = new URL(location, target).toString();
+        continue;
+      }
+      return { text: res.ok() ? await res.text() : null };
+    }
+  } catch { /* unreachable or malformed: treated as absent */ }
+  return { text: null };
 }
 
 export function parseRobots(text, origin, effectiveUserAgent = "PlaywrightFieldKit") {
@@ -107,14 +115,14 @@ export function robotsMatcher(input = []) {
 /**
  * @returns {Promise<{urls:string[], robots:{disallow:string[],sitemaps:string[]}, sources:string[], skipped:string[]}>}
  */
-export async function discover(context, startUrl, { max = 300, userAgent = "PlaywrightFieldKit" } = {}) {
+export async function discover(context, startUrl, { max = 300, userAgent = "PlaywrightFieldKit", scope = null } = {}) {
   const origin = new URL(startUrl).origin;
   const sources = [];
   const skipped = [];
   const urls = new Set();
 
   // 1. robots.txt — for Disallow paths and any Sitemap: pointers.
-  const robotsText = await fetchText(context, origin + "/robots.txt");
+  const { text: robotsText } = await fetchText(context, origin + "/robots.txt", scope);
   const robots = robotsText ? parseRobots(robotsText, origin, userAgent) : { allow: [], disallow: [], sitemaps: [], effectiveUserAgent: userAgent, selectedAgents: [] };
   if (robotsText) sources.push(origin + "/robots.txt");
 
@@ -129,7 +137,8 @@ export async function discover(context, startUrl, { max = 300, userAgent = "Play
       skipped.push(sm + " (gzip not supported)");
       continue;
     }
-    const xml = await fetchText(context, sm);
+    const { text: xml, outside } = await fetchText(context, sm, scope);
+    if (outside) skipped.push(sm + " (outside authorization allowlist)");
     if (!xml) continue;
     sources.push(sm);
     const isIndex = /<sitemapindex/i.test(xml);

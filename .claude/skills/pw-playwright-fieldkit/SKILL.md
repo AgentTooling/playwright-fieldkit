@@ -99,6 +99,10 @@ Keep generated reports in the workspace, not inside the skill package.
   trigger application handlers. `flow.mjs` can mutate data.
 - Keep page caps and delays polite. Use `--check-links` only when the extra
   requests are in scope.
+- Never write a real credential into a flow. Use `"value": "${env:NAME}"` and have
+  the user set the variable.
+- Crawls with `--storage-state` skip logout links. Do not add `--allow-logout`
+  unless the user wants that session ended.
 - Treat auth state as a live secret. Redaction is best-effort; review artifacts
   before sharing.
 

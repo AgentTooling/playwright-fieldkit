@@ -22,8 +22,10 @@ with existing global instruction files instead of colliding with them:
 Install Playwright FieldKit. Using git with my existing credentials (do not
 download raw files or archives), clone
 https://github.com/AgentTooling/playwright-fieldkit at tag v4.0.2 with --depth 1
-into a new temporary directory outside any project. Then read AGENT-INSTALL.md
-from that clone and follow it exactly. Merge with—never blindly overwrite—any
+and git's terminal prompt disabled (GIT_TERMINAL_PROMPT=0) into a new temporary
+directory outside any project; a "not a commit" warning about the tag is normal.
+If the clone fails for lack of credentials, stop and tell me how to sign in.
+Then read AGENT-INSTALL.md from that clone and follow it exactly. Merge with—never blindly overwrite—any
 existing global instruction files, ask me which harnesses to install for, and
 report every file you created or changed.
 ```
@@ -105,18 +107,19 @@ npx playwright test --trace on
 jobs:
   explore:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - name: Install Playwright
-        working-directory: ~/.agents/skills/pw-playwright-fieldkit/scripts
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 26 }
+      - name: Install Playwright FieldKit
         run: |
-          npm install
+          git clone --depth 1 --branch v4.0.2 https://github.com/AgentTooling/playwright-fieldkit "$RUNNER_TEMP/fieldkit"
+          mkdir -p ~/.agents/skills
+          cp -R "$RUNNER_TEMP/fieldkit/.agents/skills/pw-playwright-fieldkit" ~/.agents/skills/
+          cd ~/.agents/skills/pw-playwright-fieldkit/scripts
+          npm ci
           npx playwright install --with-deps chromium
-      - name: Run toolkit self-tests
-        working-directory: ~/.agents/skills/pw-playwright-fieldkit/scripts
-        run: npm test
       - name: Crawl staging for regressions
         run: node ~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs "$STAGING_URL" --depth 2 --max-pages 40 --out report
         env:
@@ -131,21 +134,22 @@ jobs:
 forms, ...}`), and `flow.mjs` exits non-zero on failure — both are easy to gate
 a pipeline on.
 
-The repository's own `.github/workflows/self-test.yml` runs the localhost suite
+The repository's own `.github/workflows/pw-self-test.yml` runs the localhost suite
 against Chromium, Firefox, and WebKit. Separate jobs execute generated
 TypeScript and Python tests with their respective runners, while neither runner
 is added to the toolkit's runtime dependencies.
 
 ## Docker
 
+Save this as `Dockerfile` in a clone of this repository, and build from there:
+
 ```dockerfile
 FROM mcr.microsoft.com/playwright:v1.66.1-jammy
-WORKDIR /work
-COPY ~/.agents/skills/pw-playwright-fieldkit/scripts/package.json ~/.agents/skills/pw-playwright-fieldkit/scripts/package-lock.json ~/.agents/skills/pw-playwright-fieldkit/scripts/
-RUN cd ~/.agents/skills/pw-playwright-fieldkit/scripts && npm ci
-COPY . .
+COPY .agents/skills/pw-playwright-fieldkit /opt/pw-playwright-fieldkit
+RUN cd /opt/pw-playwright-fieldkit/scripts && npm ci
 # Browsers are preinstalled in this base image.
-ENTRYPOINT ["node", "~/.agents/skills/pw-playwright-fieldkit/scripts/crawl.mjs"]
+WORKDIR /work
+ENTRYPOINT ["node", "/opt/pw-playwright-fieldkit/scripts/crawl.mjs"]
 ```
 
 ```bash
@@ -153,8 +157,8 @@ docker build -t pw-playwright-fieldkit .
 docker run --rm -v "$PWD/report:/work/report" pw-playwright-fieldkit https://example.com --out report
 ```
 
-Match the base-image tag to the exact `playwright` version pinned in
-`~/.agents/skills/pw-playwright-fieldkit/scripts/package.json`; a different
+Match the base-image tag to the exact `playwright` version pinned in the
+skill's `scripts/package.json`; a different
 version expects a browser binary that the image does not contain.
 
 ## Offline / air-gapped notes

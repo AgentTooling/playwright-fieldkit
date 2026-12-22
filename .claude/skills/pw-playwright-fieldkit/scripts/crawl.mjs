@@ -21,6 +21,7 @@
 //   --spa                also click links/buttons to find client-rendered routes
 //   --no-sitemap         skip robots.txt / sitemap.xml seeding
 //   --no-aria            skip per-page accessibility snapshot (used by compare.mjs)
+//   --allow-logout       with --storage-state, also visit logout/sign-out URLs
 //   --respect-robots     honor robots.txt Disallow rules (skip those paths)
 //   --delay <ms>         pause between page loads (be polite to the server)
 //   --check-links        validate discovered HTTP(S) links and assets
@@ -46,7 +47,7 @@ import { checkLinks } from "./lib/links.mjs";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import {
   parseArgs, log, normalizeUrl, sameOrigin, isAssetUrl, slugifyUrl,
-  ensureDir, writeJson, writeText, resolveOut, join, redact,
+  ensureDir, writeJson, writeRedactedJson, writeText, resolveOut, join, redact, httpUrl, isLogoutUrl,
 } from "./lib/util.mjs";
 
 const HELP = `crawl.mjs — walk a site as a user and report problems, features, and forms
@@ -54,7 +55,7 @@ const HELP = `crawl.mjs — walk a site as a user and report problems, features,
   node crawl.mjs <startUrl> [--depth 2] [--max-pages 40] [--out dir]
                  [--browser chromium] [--headed] [--storage-state auth.json]
                  [--device "iPhone 13"] [--spa] [--no-sitemap]
-                 [--respect-robots] [--delay 0]
+                 [--respect-robots] [--delay 0] [--allow-logout]
                  [--check-links] [--resume] [--scope-config file]
                  [--include <regex>] [--exclude <regex>] [--same-path]
                  [--no-screenshots] [--wait 0] [--timeout 30000]
@@ -68,9 +69,9 @@ async function main() {
     process.exit(args.help ? 0 : 1);
   }
 
-  const startUrl = normalizeUrl(args._[0]);
+  const startUrl = httpUrl(args._[0]) && normalizeUrl(args._[0]);
   if (!startUrl) {
-    log.err(`Not a valid URL: ${args._[0]}`);
+    log.err(`Not a valid HTTP(S) URL: ${args._[0]}`);
     process.exit(1);
   }
   const scope = createScope(args);
@@ -98,15 +99,17 @@ async function main() {
     linkConcurrency: args["link-concurrency"] ?? 4,
     linkDelay: args["link-delay"] ?? 100,
     linkTimeout: args["link-timeout"] ?? 15000,
+    // Following "Log out" would kill the saved session for the rest of the crawl
+    // and usually invalidate the auth file itself.
+    skipLogout: !!args["storage-state"] && !args["allow-logout"],
   };
   const outDir = resolveOut(args.out);
   const shotDir = ensureDir(join(outDir, "screenshots"));
   const checkpointPath = join(outDir, ".crawl-state.json");
   const checkpointEvery = Math.max(1, Number(args["checkpoint-every"] ?? 5));
+  const configRecord = { ...config, include: config.include?.source || null, exclude: config.exclude?.source || null };
   const resumeKey = JSON.stringify({
-    ...config,
-    include: config.include?.source || null,
-    exclude: config.exclude?.source || null,
+    ...configRecord,
     storageState: args["storage-state"] || null,
     scope: scope.metadata(),
   });
@@ -114,19 +117,25 @@ async function main() {
   // Populated after robots.txt is fetched below; used only when --respect-robots.
   let isRobotsBlocked = () => false;
   const robotsSkipped = new Map();
+  const logoutSkipped = new Set();
 
   const shouldVisit = (url) => {
     if (!sameOrigin(url, startUrl)) return false;
     if (isAssetUrl(url)) return false;
-    const path = new URL(url).pathname + new URL(url).search;
+    const { pathname, search, hash } = new URL(url);
+    const path = pathname + search;
+    if (config.skipLogout && isLogoutUrl(url)) {
+      logoutSkipped.add(url);
+      return false;
+    }
     if (config.respectRobots && isRobotsBlocked(path)) {
       const matched = isRobotsBlocked.match?.(path);
       robotsSkipped.set(url, matched ? { url, rule: matched.rule, type: matched.type } : { url });
       return false;
     }
     if (config.samePath && !path.startsWith(startPathPrefix)) return false;
-    if (config.include && !config.include.test(path)) return false;
-    if (config.exclude && config.exclude.test(path)) return false;
+    if (config.include && !config.include.test(path + hash)) return false;
+    if (config.exclude && config.exclude.test(path + hash)) return false;
     return true;
   };
 
@@ -134,7 +143,7 @@ async function main() {
   const { browser, context } = await launch({ ...args, browser: config.browser });
   await installNavigationScope(context, scope);
   const page = await context.newPage();
-  const collector = instrument(page);
+  const collector = instrument(page, { slowMs: config.auditRequestMs });
 
   let seen = new Set([startUrl]);
   let queue = [{ url: startUrl, depth: 0 }];
@@ -162,7 +171,8 @@ async function main() {
     for (const item of robots.skipped || []) robotsSkipped.set(item.url, item);
     log.info(`Resuming ${pages.length} completed page(s) with ${queue.length} queued.`);
   } else if (config.sitemap || config.respectRobots) {
-    const found = await discoverSitemap(context, startUrl, { max: config.maxPages * 4, userAgent: args.userAgent || "PlaywrightFieldKit" });
+    const found = await discoverSitemap(context, startUrl, { max: config.maxPages * 4, userAgent: args.userAgent || "PlaywrightFieldKit", scope });
+    for (const note of found.skipped) log.warn(`Sitemap skipped: ${redact(note)}`);
     robots = found.robots;
     // Build the robots matcher first so it applies to the sitemap seeds too.
     if (config.respectRobots) isRobotsBlocked = robotsMatcher(robots);
@@ -245,7 +255,7 @@ async function main() {
       // In SPA mode, also click navigation-role elements to find client-rendered
       // routes that have no <a href>. Slower (re-loads between clicks), opt-in.
       if (config.spa) {
-        const spaRoutes = await discoverSpaRoutes(page, url, gotoSafe).catch(() => []);
+        const spaRoutes = await discoverSpaRoutes(page, url, gotoSafe, { allowLogout: !config.skipLogout }).catch(() => []);
         for (const norm of spaRoutes) {
           if (seen.has(norm) || !shouldVisit(norm)) continue;
           seen.add(norm);
@@ -268,16 +278,16 @@ async function main() {
 
   robots.skipped = [...robotsSkipped.values()];
   const linkCheck = config.checkLinks
-    ? await checkLinks(context, pages, scope, { concurrency: config.linkConcurrency, delay: config.linkDelay, timeout: config.linkTimeout })
+    ? await checkLinks(context, pages, scope, { concurrency: config.linkConcurrency, delay: config.linkDelay, timeout: config.linkTimeout, skipLogout: config.skipLogout })
     : null;
   const finishedAt = Date.now();
   await browser.close();
 
-  const report = buildReport({ startUrl, pages, queueSeen: seen.size, startedAt, finishedAt, config, robots, sitemapSeeded, linkCheck });
-  const jsonPath = writeJson(join(outDir, "crawl.json"), {
-    startUrl, config, scope: scope.metadata(), startedAt, finishedAt, pageCount: pages.length, urlsDiscovered: seen.size, sitemapSeeded, robots, linkCheck, audit: report.audit, pages,
+  const report = buildReport({ startUrl, pages, queueSeen: seen.size, startedAt, finishedAt, config, robots, sitemapSeeded, linkCheck, logoutSkipped: [...logoutSkipped] });
+  const jsonPath = writeRedactedJson(join(outDir, "crawl.json"), {
+    startUrl, config: configRecord, scope: scope.metadata(), startedAt, finishedAt, pageCount: pages.length, urlsDiscovered: seen.size, sitemapSeeded, robots, logoutSkipped: [...logoutSkipped], linkCheck, audit: report.audit, pages,
   });
-  const mdPath = writeText(join(outDir, "report.md"), report.markdown);
+  const mdPath = writeText(join(outDir, "report.md"), redact(report.markdown));
   rmSync(checkpointPath, { force: true });
 
   log.ok(`Visited ${pages.length} pages. ${report.findings.filter((f) => f.severity === "error").length} pages with errors, ${report.forms.length} forms.`);

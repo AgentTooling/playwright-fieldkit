@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join, log, parseArgs, resolveOut, writeJson, writeText } from "./lib/util.mjs";
 
 function execute(command, env) {
-  return new Promise((resolveRun, reject) => {
+  return new Promise((resolveRun) => {
     const started = Date.now();
     const child = spawn(command[0], command.slice(1), {
       env: { ...process.env, ...env, FORCE_COLOR: "0" },
@@ -16,7 +16,8 @@ function execute(command, env) {
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
+    // A command that cannot start is one failed variant, not a failed matrix.
+    child.on("error", (error) => resolveRun({ code: 127, durationMs: Date.now() - started, stdout, stderr: `${stderr}could not start: ${error.message}` }));
     child.on("close", (code) => resolveRun({ code: code ?? 1, durationMs: Date.now() - started, stdout, stderr }));
   });
 }

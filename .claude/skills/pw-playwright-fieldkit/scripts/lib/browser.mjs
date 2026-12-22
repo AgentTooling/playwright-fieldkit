@@ -2,7 +2,8 @@
 // timeouts, and the "which engine" decision so individual scripts stay simple.
 
 import { existsSync } from "node:fs";
-import { log } from "./util.mjs";
+import { leaveIfOutOfScope } from "./scope.mjs";
+import { log, redact } from "./util.mjs";
 
 /**
  * Launch a browser and create an instrumented context.
@@ -82,19 +83,41 @@ export async function launch(opts = {}) {
 function redirectChainOf(resp) {
   if (!resp) return [];
   const chain = [];
-  for (let req = resp.request(); req; req = req.redirectedFrom()) chain.unshift(req.url());
+  for (let req = resp.request(); req; req = req.redirectedFrom()) chain.unshift(redact(req.url()));
   return chain.length > 1 ? chain : [];
+}
+
+/**
+ * page.goto() that tolerates the previous navigation's leftovers. A refused
+ * navigation commits the browser's own error page a moment later, which would
+ * otherwise abort this unrelated one.
+ */
+async function gotoSettled(page, url, options) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await page.goto(url, options);
+    } catch (error) {
+      if (attempt >= 3 || !/interrupted by another navigation to "(?:chrome-error|about:)/.test(String(error))) throw error;
+      await page.waitForTimeout(100);
+    }
+  }
 }
 
 /** Best-effort navigation that resolves even on partial loads; returns status + timing. */
 export async function gotoSafe(page, url, { waitUntil = "domcontentloaded", timeout = 30000 } = {}) {
   const start = Date.now();
   try {
-    const resp = await page.goto(url, { waitUntil, timeout });
+    const resp = await gotoSettled(page, url, { waitUntil, timeout });
     // Give client-side rendering a brief settle window without hanging forever.
     await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => {});
+    const outside = await leaveIfOutOfScope(page);
+    if (outside) {
+      return { ok: false, status: null, ms: Date.now() - start, error: `redirected outside the authorization allowlist: ${redact(outside)}` };
+    }
     return { ok: true, status: resp ? resp.status() : null, ms: Date.now() - start, redirectChain: redirectChainOf(resp) };
   } catch (err) {
-    return { ok: false, status: null, ms: Date.now() - start, error: String(err.message || err).split("\n")[0] };
+    const error = redact(String(err.message || err).split("\n")[0]);
+    const ms = Date.now() - start;
+    return { ok: false, status: null, ms, error };
   }
 }

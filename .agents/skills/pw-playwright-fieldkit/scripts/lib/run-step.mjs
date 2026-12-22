@@ -5,9 +5,11 @@
 // flow and the test generated from it agree on timing.
 
 import { gotoSafe } from "./browser.mjs";
-import { flowAction } from "./flow-actions.mjs";
+import { envNames, flowAction, hasLiteralSecret, resolveEnv } from "./flow-actions.mjs";
+import { queueDialog } from "./instrument.mjs";
+import { leaveIfOutOfScope } from "./scope.mjs";
 import { auditPageState } from "./state-audit.mjs";
-import { join, truncate } from "./util.mjs";
+import { join, redact, truncate } from "./util.mjs";
 
 const EXPECT_TIMEOUT = 10000;
 
@@ -21,9 +23,16 @@ async function pollFor(page, probe, timeout = EXPECT_TIMEOUT) {
 }
 
 export async function runStep(page, step, ctx) {
+  const detail = await performStep(page, step, ctx);
+  const outside = await leaveIfOutOfScope(page);
+  if (outside) throw new Error(`step left the authorization allowlist: ${redact(outside)}`);
+  return detail;
+}
+
+async function performStep(page, step, ctx) {
   const action = flowAction(step);
   const target = step[action];
-  const value = step.value;
+  const value = resolveEnv(step.value);
   switch (action) {
     case "mockResponse": {
       const status = Number(step.status ?? 200);
@@ -51,14 +60,14 @@ export async function runStep(page, step, ctx) {
       await page.locator(target).first().click({ timeout: 10000 });
       return `clicked ${target}`;
     case "fill":
-      await page.locator(target).first().fill(String(value ?? ""), { timeout: 10000 });
+      await page.locator(target).first().fill(value, { timeout: 10000 });
       return `filled ${target}`;
     case "type":
-      await page.locator(target).first().pressSequentially(String(value ?? ""), { timeout: 10000 });
+      await page.locator(target).first().pressSequentially(value, { timeout: 10000 });
       return `typed into ${target}`;
     case "select":
-      await page.locator(target).first().selectOption(String(value ?? ""), { timeout: 10000 });
-      return `selected ${value} in ${target}`;
+      await page.locator(target).first().selectOption(value, { timeout: 10000 });
+      return `selected ${step.value} in ${target}`;
     case "check":
       await page.locator(target).first().check({ timeout: 10000 });
       return `checked ${target}`;
@@ -112,12 +121,14 @@ export async function runStep(page, step, ctx) {
       return `verified ${target} not visible`;
     }
     case "expectValue": {
-      const expected = String(value ?? "");
       const last = await pollFor(page, async () => {
         const actual = await page.locator(target).first().inputValue({ timeout: 1000 }).catch(() => null);
-        return { ok: actual === expected, actual };
+        return { ok: actual === value, actual };
       });
-      if (!last.ok) throw new Error(`expected value "${value}" in ${target} but got "${last.actual}"`);
+      if (!last.ok) {
+        if (envNames(step.value).length || hasLiteralSecret(step)) throw new Error(`value of ${target} did not match (values withheld)`);
+        throw new Error(`expected value "${value}" in ${target} but got "${last.actual}"`);
+      }
       return `verified value of ${target}`;
     }
     case "expectCount": {
@@ -129,6 +140,9 @@ export async function runStep(page, step, ctx) {
       if (!last.ok) throw new Error(`expected ${value} matches for ${target} but found ${last.n}`);
       return `verified count ${last.n} for ${target}`;
     }
+    case "dialog":
+      queueDialog(page, { accept: target === "accept", text: step.value === undefined ? undefined : value });
+      return `will ${target} the next dialog`;
     case "auditA11y": {
       const issues = await auditPageState(page, Array.isArray(step.allow) ? step.allow : []);
       if (issues.length) throw new Error(`accessibility audit "${target}" found: ${issues.map((issue) => `${issue.code}${issue.selector ? `@${issue.selector}` : ""}`).join(", ")}`);

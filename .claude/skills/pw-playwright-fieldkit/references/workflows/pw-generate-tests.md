@@ -61,12 +61,16 @@ report's `selectorHint` fields provide candidates.
   "steps": [
     { "goto": "/login" },
     { "fill": "input[name=username]", "value": "demo" },
-    { "fill": "input[name=password]", "value": "demo-pass" },
+    { "fill": "input[name=password]", "value": "${env:APP_PASSWORD}" },
     { "click": "button[type=submit]" },
     { "expectUrl": "/dashboard" },
     { "expectText": "Welcome" }
 ] }
 ```
+
+`${env:NAME}` reads the value from the environment, both in the flow and in the
+generated test, so no credential is written to either. To confirm a browser
+dialog, put `{ "dialog": "accept" }` directly before the step that opens it.
 
 ## Step 4 — Run the flow and generate the test
 
