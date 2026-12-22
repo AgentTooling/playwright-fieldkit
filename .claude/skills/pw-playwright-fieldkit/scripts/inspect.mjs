@@ -25,9 +25,9 @@ import { launch, gotoSafe } from "./lib/browser.mjs";
 import { instrument } from "./lib/instrument.mjs";
 import { extractPageFeatures } from "./lib/extract.mjs";
 import {
-  parseArgs, log, normalizeUrl, ensureDir, writeJson, writeText, resolveOut, join, slugifyUrl, redact, truncate,
+  parseArgs, log, httpUrl, ensureDir, writeRedactedJson, writeText, resolveOut, join, slugifyUrl, redact, truncate,
 } from "./lib/util.mjs";
-import { createScope, installNavigationScope } from "./lib/scope.mjs";
+import { createScope, installNavigationScope, leaveIfOutOfScope } from "./lib/scope.mjs";
 
 const HELP = `inspect.mjs — deep-inspect one page (console, network, a11y tree, screenshot, HTML)
 
@@ -41,7 +41,7 @@ function toArray(v) {
 
 // Console listener that keeps EVERYTHING (inspect is deliberately verbose).
 function attachFullConsole(page, sink) {
-  page.on("console", (msg) => sink.push({ type: msg.type(), text: redact(truncate(msg.text(), 1000)), location: msg.location() }));
+  page.on("console", (msg) => sink.push({ type: msg.type(), text: redact(truncate(msg.text(), 1000)), location: { ...msg.location(), url: redact(msg.location()?.url) } }));
 }
 
 function buildMarkdown({ url, nav, states, allConsole }) {
@@ -117,9 +117,10 @@ async function main() {
     console.log(HELP);
     process.exit(args.help ? 0 : 1);
   }
-  const url = normalizeUrl(args._[0]);
+  // Keep the URL exactly as given: its trailing slash and "#/route" can matter.
+  const url = httpUrl(args._[0])?.toString();
   if (!url) {
-    log.err(`Not a valid URL: ${args._[0]}`);
+    log.err(`Not a valid HTTP(S) URL: ${args._[0]}`);
     process.exit(1);
   }
   const scope = createScope(args);
@@ -166,6 +167,8 @@ async function main() {
     try {
       await page.locator(sel).first().click({ timeout: 8000 });
       await page.waitForTimeout(wait);
+      const outside = await leaveIfOutOfScope(page);
+      if (outside) throw new Error(`click left the authorization allowlist: ${redact(outside)}`);
       await capture(`after click ${sel}`);
     } catch (e) {
       log.warn(`  click failed (${sel}): ${String(e.message || e).split("\n")[0]}`);
@@ -181,8 +184,8 @@ async function main() {
   await browser.close();
 
   const md = buildMarkdown({ url, nav, states, allConsole });
-  const mdPath = writeText(join(outDir, "inspect.md"), md);
-  const jsonPath = writeJson(join(outDir, "inspect.json"), { url, scope: scope.metadata(), nav, states, console: allConsole });
+  const mdPath = writeText(join(outDir, "inspect.md"), redact(md));
+  const jsonPath = writeRedactedJson(join(outDir, "inspect.json"), { url, scope: scope.metadata(), nav, states, console: allConsole });
 
   log.ok(`Report: ${mdPath}`);
   log.ok(`Data:   ${jsonPath}`);

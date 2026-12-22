@@ -162,11 +162,12 @@ targets. It is safe to load globally.
    - If `<!-- playwright-fieldkit:global-rule -->` exists, replace everything
      from it through `<!-- /playwright-fieldkit:global-rule -->` with the
      block above.
-   - Otherwise, append the block once, after a blank line.
+   - Otherwise, append the block once at the end, after exactly one blank line.
    - Create the file if it is missing. Never overwrite, reorder, or delete
      unrelated content, and preserve the file's line endings.
-   - If the opening marker exists without its closing marker, or more than
-     once, STOP and show the user the file.
+   - Check the markers before every edit, including updates and uninstall. The
+     file must contain neither marker, or exactly one opening marker followed by
+     exactly one closing marker. Otherwise STOP and show the user the file.
 3. Do not copy the rule into `~/.claude/rules/`, `~/.gemini/config/rules/`,
    `~/.cline/rules/`, or `~/Documents/Cline/Rules/`, and do not install global
    Cline `pw-*` workflow files. Never write to `~/.codex/rules/`; it holds
@@ -245,7 +246,7 @@ Only on explicit user request:
    `scripts/node_modules/`, from the step 3 destinations.
 3. Remove `~/.agents/rules/pw-playwright-fieldkit.md`.
 4. Remove the `playwright-fieldkit:global-rule` block, including both
-   markers, from each step 4 instruction file. Leave the rest of the file
+   markers and the blank line added before it, from each step 4 instruction file. Leave the rest of the file
    untouched, and leave an emptied file in place.
 5. Leave Playwright's shared browser cache and every project's reports and
    generated tests alone; mention the browser cache so the user can remove it

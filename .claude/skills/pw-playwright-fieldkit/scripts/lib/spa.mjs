@@ -25,28 +25,29 @@ const CANDIDATE_SELECTOR = [
 
 // Tag every visible, safe-to-click candidate with data-spa-probe="<i>" and
 // return the count. Re-running after a re-render re-establishes stable indices.
-function tagCandidates(page) {
-  return page.evaluate((sel) => {
+function tagCandidates(page, allowLogout) {
+  return page.evaluate(({ sel, allowLogout }) => {
     const visible = (el) => {
       const r = el.getBoundingClientRect();
       const s = getComputedStyle(el);
       return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
     };
-    const els = [...document.querySelectorAll(sel)].filter((el) => visible(el) && !el.closest("form"));
+    const els = [...document.querySelectorAll(sel)].filter((el) => visible(el) && !el.closest("form")
+      && (allowLogout || !/\b(?:log|sign)[\s-]?(?:out|off)\b/i.test(`${el.textContent} ${el.getAttribute("aria-label") || ""}`)));
     els.forEach((el, i) => el.setAttribute("data-spa-probe", String(i)));
     return els.length;
-  }, CANDIDATE_SELECTOR);
+  }, { sel: CANDIDATE_SELECTOR, allowLogout });
 }
 
 /**
  * Probe a page for client-rendered routes.
  * @returns {Promise<string[]>} new normalized same-origin URLs discovered
  */
-export async function discoverSpaRoutes(page, url, gotoSafe, { cap = 12, wait = 400 } = {}) {
+export async function discoverSpaRoutes(page, url, gotoSafe, { cap = 12, wait = 400, allowLogout = true } = {}) {
   const found = new Set();
   let total;
   try {
-    total = await tagCandidates(page);
+    total = await tagCandidates(page, allowLogout);
   } catch {
     return [];
   }
@@ -61,7 +62,7 @@ export async function discoverSpaRoutes(page, url, gotoSafe, { cap = 12, wait = 
     if (i > 0) {
       const nav = await gotoSafe(page, url, { timeout: 20000 });
       if (!nav.ok) break;
-      const count = await tagCandidates(page).catch(() => 0);
+      const count = await tagCandidates(page, allowLogout).catch(() => 0);
       if (i >= count) continue; // candidate no longer present after re-render
     }
     try {

@@ -30,6 +30,8 @@
 //   {"expectText":"visible text"} {"expectUrl":"substr"} {"expectVisible":"sel"}
 //   {"expectNotVisible":"sel"} {"expectValue":"sel","value":"x"}
 //   {"expectCount":"sel","value":3} {"mockResponse":"**/api","status":503}
+//   {"dialog":"accept"}  answers the next alert/confirm/prompt (default: dismiss)
+//   "value" may contain ${env:NAME} so secrets stay out of the file and reports
 //   {"mockAbort":"**/api"} {"auditA11y":"state label"} {"screenshot":"label"}
 
 import { readFileSync } from "node:fs";
@@ -37,11 +39,11 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { launch } from "./lib/browser.mjs";
 import { instrument } from "./lib/instrument.mjs";
 import {
-  parseArgs, log, ensureDir, writeJson, writeText, resolveOut, join, truncate,
+  parseArgs, log, ensureDir, writeRedactedJson, writeText, resolveOut, join, truncate, redact,
 } from "./lib/util.mjs";
 import { generateTestFromFlow, languageFromTestPath } from "./lib/gen-test.mjs";
 import { createScope, installNavigationScope } from "./lib/scope.mjs";
-import { flowAction } from "./lib/flow-actions.mjs";
+import { envNames, flowAction, hasLiteralSecret, reportableStep } from "./lib/flow-actions.mjs";
 import { runStep } from "./lib/run-step.mjs";
 
 const HELP = `flow.mjs — run a JSON user journey, capture each step, optionally emit a test
@@ -51,7 +53,8 @@ const HELP = `flow.mjs — run a JSON user journey, capture each step, optionall
 
   Actions include goto/click/fill/type/select/check/press/hover/scrollTo,
   waits, expectText/expectUrl/expectVisible/expectNotVisible/expectValue/
-  expectCount, mockResponse/mockAbort, auditA11y, and screenshots.
+  expectCount, dialog, mockResponse/mockAbort, auditA11y, and screenshots.
+  Use "\${env:NAME}" in a value to read a secret from the environment.
   See ../assets/flow.example.json.`;
 
 async function main() {
@@ -76,6 +79,14 @@ async function main() {
   } catch (error) {
     log.err(error.message);
     process.exit(1);
+  }
+  const missing = [...new Set(flow.steps.flatMap((step) => envNames(step.value)))].filter((name) => process.env[name] === undefined);
+  if (missing.length) {
+    log.err(`Flow needs environment variable(s) that are not set: ${missing.join(", ")}`);
+    process.exit(1);
+  }
+  if (flow.steps.some(hasLiteralSecret)) {
+    log.warn('A step fills a secret-looking field with a literal value. Use "${env:NAME}" to keep it out of the flow file and generated tests.');
   }
   if (args["gen-test"]) {
     try {
@@ -132,11 +143,11 @@ async function main() {
       await page.waitForTimeout(wait);
       const signals = collector.drain();
       const problem = signals.errors.length || signals.requests.some((r) => r.kind !== "slow");
-      results.push({ step, ok: true, detail, signals });
+      results.push({ step: reportableStep(step), ok: true, detail, signals });
       log[problem ? "warn" : "dim"](`  ${i + 1}. ${detail}${problem ? "  ⚠ errors during step" : ""}`);
     } catch (e) {
       const signals = collector.drain();
-      results.push({ step, ok: false, error: String(e.message || e).split("\n")[0], signals });
+      results.push({ step: reportableStep(step), ok: false, error: String(e.message || e).split("\n")[0], signals });
       log.err(`  ${i + 1}. FAILED: ${results[i].error}`);
       await page.screenshot({ path: join(outDir, `FAILED-step-${i + 1}.png`) }).catch(() => {});
       failedAt = i;
@@ -158,8 +169,8 @@ async function main() {
 
   const passed = failedAt === -1;
   const md = buildFlowReport(flow, results, passed, failedAt, savedTracePath);
-  const mdPath = writeText(join(outDir, "flow.md"), md);
-  const jsonPath = writeJson(join(outDir, "flow.json"), {
+  const mdPath = writeText(join(outDir, "flow.md"), redact(md));
+  const jsonPath = writeRedactedJson(join(outDir, "flow.json"), {
     flow: flow.name,
     scope: scope.metadata(),
     passed,

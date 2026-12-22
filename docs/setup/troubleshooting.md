@@ -61,6 +61,15 @@ configuration, or leave the skip recorded in the report.
   `--user-agent "..."`.
 - HTTPS/cert issues on staging: add `--ignore-https-errors`.
 
+**A page shows `FAIL` with "outside the authorization allowlist" or `ERR_BLOCKED_BY_CLIENT`.**
+The site redirected to an origin that is not in your allowlist, for example a
+single sign-on provider. If you are authorized to use that origin, add it to the
+allowlist.
+
+**The command stops with `Unknown option` or `requires a value`.**
+Options are validated so that a mistyped safety flag cannot be ignored. Check the
+spelling with `--help`, and write `--key=<value>` when a value begins with `--`.
+
 **Everything redirects to the login page.**
 You need a session. See
 [Authentication](../reference/cli.md#authentication): run `save-auth.mjs`, then pass
@@ -95,6 +104,14 @@ bug, not a script problem.
 The match is case-insensitive substring against *visible* text. If the text is
 split across elements, in a `title`/`alt` attribute, or hidden, it won't match —
 assert on a more specific visible element with `expectVisible` instead.
+
+**A step that opens a confirm or prompt does nothing.**
+Dialogs are dismissed by default. Add `{ "dialog": "accept" }` directly before the
+step that opens it.
+
+**`Flow needs environment variable(s) that are not set`.**
+The flow reads a secret through `${env:NAME}`. Export that variable in the shell
+that runs the command.
 
 **An `auditA11y` step reports an issue that is already accepted.**
 Fix the state when practical. For a documented temporary exception, add its
@@ -157,10 +174,10 @@ project's established fixtures/config rather than relying on the flow's session.
 ## Output & secrets
 
 **I see `[REDACTED]` in a report.**
-The tool masked a selected sensitive URL parameter, bearer token, or unusually
-long email-like string. Redaction is deliberately best-effort: ordinary emails
-and arbitrary secrets embedded in HTML or console text may remain. Always review
-artifacts before sharing them.
+The tool masked a token-, password-, or key-like URL parameter, a bearer token, a
+JWT, an email address, or a value typed into a password-like field. Redaction is
+best-effort: names and arbitrary secrets in page text may remain, and screenshots
+and traces are not redacted. Always review artifacts before sharing them.
 
 **Reports keep piling up.**
 The default crawl, inspect, flow, compare, charter, coverage, matrix, and triage

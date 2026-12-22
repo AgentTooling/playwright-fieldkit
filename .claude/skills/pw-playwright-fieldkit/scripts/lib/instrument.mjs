@@ -4,6 +4,17 @@
 
 import { redact, truncate } from "./util.mjs";
 
+// One-shot answers queued by the flow `dialog` step, keyed by page.
+const queuedDialogs = new WeakMap();
+
+/** Answer the page's next dialog with { accept, text } instead of dismissing it. */
+export function queueDialog(page, answer) {
+  if (!queuedDialogs.has(page)) queuedDialogs.set(page, []);
+  queuedDialogs.get(page).push(answer);
+}
+
+const safeLocation = (location) => (location ? { ...location, url: redact(location.url) } : location);
+
 // Resource types worth flagging when slow: the main document and data calls.
 const SLOW_TYPES = new Set(["document", "xhr", "fetch"]);
 
@@ -22,7 +33,7 @@ export function instrument(page, { slowMs = 3000 } = {}) {
   page.on("console", (msg) => {
     const type = msg.type();
     if (type === "error" || type === "warning") {
-      state.console.push({ type, text: redact(truncate(msg.text(), 500)), location: msg.location() });
+      state.console.push({ type, text: redact(truncate(msg.text(), 500)), location: safeLocation(msg.location()) });
     }
   });
 
@@ -74,11 +85,13 @@ export function instrument(page, { slowMs = 3000 } = {}) {
   });
 
   // Auto-dismiss dialogs so an unattended crawl never hangs, but record them —
-  // an unexpected confirm() is itself a finding.
+  // an unexpected confirm() is itself a finding. A flow can queue an answer.
   page.on("dialog", async (dialog) => {
     state.dialogs.push({ type: dialog.type(), message: redact(truncate(dialog.message(), 300)) });
+    const answer = queuedDialogs.get(page)?.shift();
     try {
-      await dialog.dismiss();
+      if (answer?.accept) await dialog.accept(answer.text);
+      else await dialog.dismiss();
     } catch {
       /* already handled */
     }

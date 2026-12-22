@@ -2,9 +2,9 @@
 
 ## Supported versions
 
-Until tagged releases exist, security fixes are made only on the latest
-revision of the default branch. Older commits and forks are not maintained by
-this project.
+Security fixes are made on the default branch and published in the next tagged
+release. Only the latest release is supported; older releases and forks are not
+maintained by this project.
 
 ## Reporting a vulnerability
 

@@ -1,4 +1,4 @@
-import { redact } from "./util.mjs";
+import { isLogoutUrl, redact } from "./util.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -30,7 +30,9 @@ async function requestTarget(context, target, timeout, scope) {
     if (scope?.enabled && !scope.isAllowed(url)) return { status: null, finalUrl: redact(url), redirects, method, broken: false, skipped: "redirect left authorization allowlist" };
     try {
       let response = await context.request.fetch(url, { method, timeout, failOnStatusCode: false, maxRedirects: 0 });
-      if (method === "HEAD" && [405, 501].includes(response.status())) {
+      // Many servers reject or mishandle HEAD (403, 404, 405, 501…) for a URL that
+      // works in a browser, so confirm any HEAD failure with GET before reporting it.
+      if (method === "HEAD" && response.status() >= 400) {
         await response.dispose();
         method = "GET";
         response = await context.request.fetch(url, { method, timeout, failOnStatusCode: false, maxRedirects: 0 });
@@ -46,13 +48,13 @@ async function requestTarget(context, target, timeout, scope) {
       }
       return { status, finalUrl: redact(url), redirects, method, broken: status >= 400 };
     } catch (error) {
-      return { status: null, finalUrl: redact(url), redirects, method, broken: true, error: String(error.message || error).split("\n")[0] };
+      return { status: null, finalUrl: redact(url), redirects, method, broken: true, error: redact(String(error.message || error).split("\n")[0]) };
     }
   }
   return { status: null, finalUrl: redact(url), redirects, method, broken: true, error: "too many redirects" };
 }
 
-export async function checkLinks(context, pages, scope, { concurrency = 4, delay = 100, timeout = 15000 } = {}) {
+export async function checkLinks(context, pages, scope, { concurrency = 4, delay = 100, timeout = 15000, skipLogout = false } = {}) {
   const targets = collectTargets(pages);
   const results = new Array(targets.length);
   const hostNext = new Map();
@@ -63,6 +65,10 @@ export async function checkLinks(context, pages, scope, { concurrency = 4, delay
       const target = targets[index];
       if (scope?.enabled && !scope.isAllowed(target.url)) {
         results[index] = { ...target, url: redact(target.url), skipped: "outside authorization allowlist", broken: false };
+        continue;
+      }
+      if (skipLogout && isLogoutUrl(target.url)) {
+        results[index] = { ...target, url: redact(target.url), skipped: "would end the saved session", broken: false };
         continue;
       }
       const host = new URL(target.url).host;

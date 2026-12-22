@@ -67,7 +67,8 @@ export function auditPages(pages, { pageLoadMs = 5000, slowRequestMs = 3000 } = 
     else if (h1s.length > 1) findings.push(finding("low", "accessibility", "multiple-h1", page,
       "Page has multiple visible h1 headings.", `${h1s.length} visible h1 elements`, "Review the heading hierarchy and keep one primary page heading where appropriate."));
 
-    const hasMain = (features.landmarks || []).some((landmark) => landmark.tag === "main" || landmark.role === "main");
+    // `landmarks` is truncated; hasMain is absent from crawls made before v5.
+    const hasMain = features.hasMain ?? (features.landmarks || []).some((landmark) => landmark.tag === "main" || landmark.role === "main");
     if (!hasMain) findings.push(finding("medium", "accessibility", "missing-main", page,
       "Page has no visible main landmark.", "no main element or role=main", "Wrap the primary content in <main> or add role=main."));
 

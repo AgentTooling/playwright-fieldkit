@@ -7,6 +7,9 @@
       <input id="query" aria-label="Query">
       <input id="unlabeled-audit-fixture">
       <button id="hover-target" type="button">Hover target</button>
+      <button id="confirm-delete" type="button" onclick="document.getElementById('dialog-result').textContent = 'Dialog said ' + prompt('Type DELETE to confirm')">Delete record</button>
+      <p id="dialog-result"></p>
+      <input id="password" type="password" aria-label="Password">
       <button hidden></button>
       <ul id="results"><li>First</li><li>Second</li></ul>
       <div id="hidden-result" hidden>Hidden result</div>
