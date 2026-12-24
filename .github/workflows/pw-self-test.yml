@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the run it makes outdated, except on a release tag.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   mirror:
